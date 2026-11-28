@@ -1,5 +1,14 @@
 # Changelog
 
+## [3.0.7](https://github.com/postalsys/email-ai-tools/compare/v3.0.6...v3.0.7) (2026-11-28)
+
+
+### Bug Fixes
+
+* harden the summary's view further after the 3.0.6 reviews ([1e555bb](https://github.com/postalsys/email-ai-tools/commit/1e555bb1f3ac2b56891964c316102b05a3adbabe))
+* read a message with a hundred thousand children, and keep template content out of a cut section ([6ae0727](https://github.com/postalsys/email-ai-tools/commit/6ae07277e3038f866ca2a315ef851d5d65250e21))
+* summarize a message holding an element named "constructor" ([b347a83](https://github.com/postalsys/email-ai-tools/commit/b347a834058c117c0af6dfa86fcb19a7bfa4c19c))
+
 ## [3.0.6](https://github.com/postalsys/email-ai-tools/compare/v3.0.5...v3.0.6) (2026-11-28)
 
 
