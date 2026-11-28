@@ -906,6 +906,16 @@ class TreeBuilder {
                 throw new NestingLimit();
             }
             this.depths.set(child, depth);
+            // a template's content is a fragment parse5 made before the template had a place, so it
+            // is given the template's depth here: counted from 0, nested templates never reached the
+            // limit, and parse5 overflowed the stack closing them at the end of the input
+            const element = child as HtmlElement;
+            if (element.name === 'template' && isTag(element)) {
+                const content = adapter.getTemplateContent(element);
+                if (content) {
+                    this.depths.set(content, depth);
+                }
+            }
         };
         this.treeAdapter = {
             ...adapter,
