@@ -1,5 +1,13 @@
 # Changelog
 
+## [3.0.10](https://github.com/postalsys/email-ai-tools/compare/v3.0.9...v3.0.10) (2026-11-28)
+
+
+### Bug Fixes
+
+* count a template's content toward the nesting limit from the template ([5fdaa64](https://github.com/postalsys/email-ai-tools/commit/5fdaa641721bb29528ba2acf3edc58ec83ceeb66))
+* count a template's content toward the nesting limit from the template ([e4661bd](https://github.com/postalsys/email-ai-tools/commit/e4661bd92729e3d85c0cc99d7a264c40d3f0c1c2))
+
 ## [3.0.9](https://github.com/postalsys/email-ai-tools/compare/v3.0.8...v3.0.9) (2026-11-28)
 
 
