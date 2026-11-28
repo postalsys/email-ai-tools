@@ -438,10 +438,13 @@ describe('visibleHtml', () => {
 
         // a descendant combinator climbs every ancestor: on a deep document with many elements the
         // rules that would cost too much are left out, and the text stays
+        // Measured against the same document without the rule, so the bound holds on a loaded CI
+        // runner too: matching the rule would cost hundreds of times what parsing does
         const deep = '<div class="c">'.repeat(MAX_NESTING - 2) + '<i>x</i>'.repeat(100000);
+        const baseline = timeIt(() => visibleHtml(deep));
         let result;
         ms = timeIt(() => (result = visibleHtml(`<style>.c * { display: none }</style>${deep}`)));
-        assert.ok(ms < 2000, `a descendant rule on a deep document took ${ms} ms`);
+        assert.ok(ms < baseline * 4 + 250, `a descendant rule on a deep document took ${ms} ms, ${baseline} ms without it`);
         assert.equal(result.hiddenElements, 0);
 
         // within the budget the same rule applies
