@@ -1,5 +1,16 @@
 # Changelog
 
+## [3.0.5](https://github.com/postalsys/email-ai-tools/compare/v3.0.4...v3.0.5) (2026-11-28)
+
+
+### Bug Fixes
+
+* harden the summary against content the reader never sees ([f095a74](https://github.com/postalsys/email-ai-tools/commit/f095a746e5f1757fd0365bc967c9ade4e849fc5e))
+* limit the tokens the model may spend on a summary ([fcb3068](https://github.com/postalsys/email-ai-tools/commit/fcb306848f18867536fab52723b7b59e8aeb463c))
+* pass on only the documented summary properties with the default instructions ([e7cbc1b](https://github.com/postalsys/email-ai-tools/commit/e7cbc1b809493ba0c51aaad703cbed69ba051ddc))
+* summarize the HTML part, and leave out text the message's style sheets hide ([2877a45](https://github.com/postalsys/email-ai-tools/commit/2877a4585f954ee150a3736a1a7aa1d2c7c1288f))
+* trust a message's style sheets only when they can be read as a mail client reads them ([43e1d75](https://github.com/postalsys/email-ai-tools/commit/43e1d75292b9b1bf144c1fbdf53b1103dbd98f87))
+
 ## [3.0.4](https://github.com/postalsys/email-ai-tools/compare/v3.0.3...v3.0.4) (2026-11-26)
 
 
