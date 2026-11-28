@@ -65,7 +65,9 @@ which dependencies this library may use.
   inside sets it again, a table or form control included. Text indent is not hiding.
   Check a change here against Chromium with JavaScript off, by screenshot rather than
   innerText. parse5's scope checks are quadratic in depth, so a tree adapter wrapper
-  stops the build past `MAX_NESTING` (500) levels.
+  stops the build past `MAX_NESTING` (500) levels. Write the result out with parse5's
+  serializer, never dom-serializer: that one escapes by element name, and a MathML
+  `xmp` written raw let the converter read a comment over the rest of a message.
 - `src/lib/signals.ts` - checks run in code before the model sees the email
   (executable attachments, link text naming another host than its target,
   lookalike domains, display name and reply address mismatches, verified
@@ -92,8 +94,8 @@ which dependencies this library may use.
   tokenizer dependency); the model's own context-length error is the backstop.
 - **Email/text helpers**: `@postalsys/email-text-tools` (HTML to text),
   `libmime` (decoding encoded words in header values), `parse5` with its htmlparser2
-  tree adapter, `domutils`, `css-select` and `dom-serializer` (hidden element removal
-  and link extraction, pinned to their last CommonJS majors) and `tldts`
+  tree adapter, `domutils` and `css-select` (hidden element removal and link
+  extraction; parse5 also writes the result out, escaping by namespace, pinned to their last CommonJS majors) and `tldts`
   (registrable domains).
 
 ## Development Commands

@@ -1,8 +1,7 @@
-import { parse, parseFragment } from 'parse5';
+import { parse, parseFragment, serialize } from 'parse5';
 import { adapter } from 'parse5-htmlparser2-tree-adapter';
 import type { Htmlparser2TreeAdapterMap } from 'parse5-htmlparser2-tree-adapter';
 import type { ChildNode, Document, Element } from 'domhandler';
-import serialize from 'dom-serializer';
 import { compile } from 'css-select';
 import { parse as parseSelector } from 'css-what';
 import type { AttributeSelector, Selector } from 'css-what';
@@ -1083,13 +1082,17 @@ function visibleHtml(html: string): VisibleHtml {
     const walk = new Walk(readStyle(parsed));
     stripHidden(document, walk);
     // the parser builds a head and a body around any message, and moves what a browser shows out of
-    // the head; the converter reads the body
-    const body = findOne(node => node.name === 'body', document.children);
+    // the head; the converter reads the body. Written out by the parser's own serializer, which
+    // escapes text by namespace: a serializer that goes by name writes the text of a MathML or SVG
+    // element called "xmp" raw, and the converter's parser then reads its decoded entities as
+    // markup that can open a comment over the rest of the message. Scripting is off there as in
+    // the parse, so a noscript element's content is written out as the markup it was read as
+    const body = findOne(node => node.name === 'body', document.children) ?? document;
     return {
         links,
         hiddenElements: walk.hiddenElements,
         invisibleCharacters: walk.invisibleCharacters,
-        html: () => serialize(body ? body.children : document.children)
+        html: () => serialize<Htmlparser2TreeAdapterMap>(body, { treeAdapter: adapter, scriptingEnabled: false })
     };
 }
 

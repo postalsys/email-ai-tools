@@ -426,6 +426,14 @@ describe('visibleHtml', () => {
                 '<style>.x b{display:none}</style><p class=x><span><table><tr><td><b>VISIBLE</b></td></tr></table>',
             'a showing sheet inside a select':
                 '<style>.a{display:none}</style><select><style>.a{display:block!important}</style></select><p class=a>VISIBLE</p>',
+            // reported by the ninth review: text of a foreign element named like a raw text element
+            // was written out raw and read as markup by the converter
+            'xmp in MathML desc': '<p>Your invoice.</p><math><desc><xmp>&lt;/xmp&gt;&lt;!--</xmp></desc></math><p>VISIBLE Pay today</p>',
+            'xmp in MathML foreignObject': '<p>Hello</p><math><mi>x</mi><foreignobject><xmp>&lt;/xmp>&lt;!--</xmp></foreignobject></math><p>VISIBLE</p>',
+            'xmp in MathML annotation-xml': '<math><annotation-xml><xmp>&lt;/xmp&gt;&lt;!--</xmp></annotation-xml></math>VISIBLE',
+            'xmp in SVG mtext': '<svg><mtext><xmp>&lt;/xmp&gt;&lt;!--</xmp></mtext></svg>VISIBLE',
+            'a script opened from MathML': '<math><desc><xmp>&lt;/xmp&gt;&lt;script&gt;</xmp></desc></math><p>VISIBLE</p>',
+            'noscript text': '<p><noscript>&lt;!--</noscript></p><p>VISIBLE</p>',
             'a section inside noembed': '<noembed><!--[if mso]></noembed>VISIBLE<![endif]--></noembed>',
             'a paragraph quirks mode keeps open':
                 '<style>.t{display:none} .p > .t{display:block}</style><div><p class="p">a<table class="t"><tr><td>VISIBLE</td></tr></table></div>'
