@@ -52,13 +52,27 @@ which dependencies this library may use.
   unknown at-rule, `@import`, linked sheet, conditional comment, escaped name, the
   rule cap or the work budget), the sheets count for nothing and only `style`
   attributes do. Never "skip just that rule": two security reviews found lures
-  removed that way. Parser differentials count the same way (SVG/MathML, raw-text
-  containers, comments a browser ends at `--!>` or a CDATA `>`). Conditional comments
-  are read by a comment scanner that ends comments as a browser does; the old marker
-  regex left a bare `<!--` after every downlevel-revealed section and dropped the rest
-  of the message. Check a change here against Chromium with JavaScript off. Inherited hiding (visibility, font size, text indent) keeps an
-  element when something inside it sets the property again. The parser stops at `MAX_NESTING`
-  (500) levels, which bounds its quadratic stack and every recursive walk.
+  removed that way. The tree comes from parse5 (through
+  parse5-htmlparser2-tree-adapter, so domutils and css-select work on it unchanged):
+  every attempt to patch htmlparser2's tree toward a browser's (implied closes, tbody,
+  fostering, raw text, comment endings) left another difference, and an eighth review
+  pass found more. Do not go back to htmlparser2 for this. Outlook-only conditional
+  comments are read from the comment nodes parse5 produces and parsed as fragments in
+  their context. Quirks-mode documents differ between a standalone client and a
+  webmail page, so mixed-case names and a paragraph around a table leave the sheets
+  unread there. Unread sheets also withdraw trust in style attributes and the hidden
+  attribute. Inherited hiding (visibility, font size) keeps an element when something
+  inside sets it again, a table or form control included. Text indent is not hiding.
+  Check a change here against Chromium with JavaScript off, by screenshot rather than
+  innerText. parse5's scope checks are quadratic in depth, so a tree adapter wrapper
+  stops the build past `MAX_NESTING` (500) levels. Write the result out with parse5's
+  serializer, never dom-serializer: that one escapes by element name, and a MathML
+  `xmp` written raw let the converter read a comment over the rest of a message.
+  Before writing out, elements the converter's parser reads as raw text by name
+  (textarea, xmp, plaintext) become pre, every SVG/MathML element becomes a span, and
+  a caption moves out in front of its table (`neutralizeForConverter()`): the converter
+  goes by name, so a foreign textarea holding an xmp opened a comment over the rest of
+  a message and foreign td/tr closed the real cell around them.
 - `src/lib/signals.ts` - checks run in code before the model sees the email
   (executable attachments, link text naming another host than its target,
   lookalike domains, display name and reply address mismatches, verified
@@ -84,9 +98,10 @@ which dependencies this library may use.
 - **Token budgeting**: a character-based estimate in `src/lib/token-estimate.ts` (no
   tokenizer dependency); the model's own context-length error is the backstop.
 - **Email/text helpers**: `@postalsys/email-text-tools` (HTML to text),
-  `libmime` (decoding encoded words in header values), `htmlparser2` with
-  `domutils` and `dom-serializer` (hidden element removal and link extraction,
-  pinned to their last CommonJS majors) and `tldts` (registrable domains).
+  `libmime` (decoding encoded words in header values), `parse5` with its htmlparser2
+  tree adapter, `domutils` and `css-select` (hidden element removal and link
+  extraction; parse5 also writes the result out, escaping by namespace, pinned to their last CommonJS majors) and `tldts`
+  (registrable domains).
 
 ## Development Commands
 
@@ -180,7 +195,8 @@ Prettier options live in `.prettierrc.cjs`. CI (`.github/workflows/test.yaml`) r
 - **Pins:** never add or upgrade to an ESM-only dependency. Hold the last
   CommonJS major in `.ncurc.cjs` (`reject` or `target`) with a one-line comment
   explaining why; `npm run update` honors it. `nanoid`, `htmlparser2` (10.x),
-  `domutils` (3.x), `dom-serializer` (2.x), `css-select` (5.x) and `css-what` (6.x) are
+  `domutils` (3.x), `dom-serializer` (2.x), `css-select` (5.x), `css-what` (6.x),
+  `domhandler` (5.x), `parse5` (7.x) and `parse5-htmlparser2-tree-adapter` (7.x) are
   rejected; `undici` is held to the 7.x line by `target` (8.x requires
   Node >= 22.19). When `npm run update` proposes an upgrade, confirm
   `npm run test:cjs` still passes before accepting it.

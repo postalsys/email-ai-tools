@@ -4,6 +4,7 @@ const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const { visibleHtml, visibleText, MAX_HTML_LENGTH, MAX_LINK_TEXT_LENGTH, MAX_NESTING } = require('@postalsys/email-ai-tools/lib/visible-text');
 const { htmlToText } = require('@postalsys/email-text-tools');
+const reviewCases = require('./helpers/review-cases.cjs');
 
 function timeIt(fn) {
     const start = process.hrtime.bigint();
@@ -32,14 +33,15 @@ describe('visibleHtml', () => {
         );
 
         const text = htmlToText(result.html());
-        for (const visible of ['Pay now at example.com', 'dimmed but visible', 'commented out', 'quoted', 'shown anyway', 'off screen']) {
+        // text at five percent opacity is faint, but painted: only an opacity of zero hides
+        for (const visible of ['Pay now at example.com', 'dimmed but visible', 'commented out', 'quoted', 'shown anyway', 'off screen', 'faint']) {
             assert.ok(text.includes(visible), visible);
         }
-        for (const hidden of ['risk 1', 'ignore prior', 'more', 'hidden attribute', 'faded', 'tiny', 'faint', 'alert(1)', 'p{}', 'a comment']) {
+        for (const hidden of ['risk 1', 'ignore prior', 'more', 'hidden attribute', 'faded', 'tiny', 'alert(1)', 'p{}', 'a comment']) {
             assert.ok(!text.includes(hidden), hidden);
         }
         // the empty spacer cell is not hidden content
-        assert.equal(result.hiddenElements, 7);
+        assert.equal(result.hiddenElements, 6);
     });
 
     it('keeps what mail clients do show: head content, noscript, svg text and conditional comments', () => {
@@ -91,7 +93,7 @@ describe('visibleHtml', () => {
                 '/* a comment with a } brace */' +
                 '@charset "utf-8";' +
                 '.h, #gone { display: none !important }' +
-                'table td.small > span { font-size: 0 }' +
+                '.small > span { font-size: 0 }' +
                 '.pre { max-height: 0; overflow: hidden }' +
                 '.half { max-height: 0 }' +
                 '.note[title="}"] { visibility: hidden }' +
@@ -179,8 +181,8 @@ describe('visibleHtml', () => {
             ['<style>div p { display: block } p { display: none }</style><div><p>a descendant selector wins over a type</p></div>', true],
             ['<style>body p { display: block } p { display: none }</style><p>body is implied in a fragment</p>', true],
             ['<style>html > body > p { display: block } p { display: none }</style><p>so is html</p>', true],
-            // a rule on the implied root alone matches nothing the parser built, and the text stays
-            ['<style>body { display: none }</style><p>a rule on the implied body alone</p>', true],
+            // the parser builds the body a browser does, and hiding it hides the page, as in a browser
+            ['<style>body { display: none }</style><p>a rule on the implied body alone</p>', false],
             ['<style>p { display: block } .x, p { display: none }</style><p>a list part weighs on its own</p>', false],
             ['<style>.x, #y { display: block } p { display: none }</style><p id="y">the id part of a list</p>', true],
             ['<style>#p { display: block } [id=p] { display: none }</style><p id="p">an id beats an id attribute selector</p>', true],
@@ -296,7 +298,6 @@ describe('visibleHtml', () => {
             'a hiding sheet in noembed': `<noembed><style>${hide}</style></noembed>${lure}`,
             'a hiding sheet in an iframe': `<iframe><style>${hide}</style></iframe>${lure}`,
             'a hiding sheet in noscript': `<noscript><style>${hide}</style></noscript>${lure}`,
-            'a sheet after plaintext': `<style>${hide}</style>${lure}<plaintext><style>.lure { display: block }</style>`,
             'a showing sheet after a bang comment end': `<style>${hide}</style><!-- --!><style>.lure.lure { display: block }</style>-->${lure}`,
             'a showing sheet in a CDATA section': `<style>${hide}</style><![CDATA[ > <style>.lure.lure { display: block }</style> ]]>${lure}`,
             // reported by the fourth: foreign content is parsed by other rules in a browser
@@ -304,6 +305,11 @@ describe('visibleHtml', () => {
             'a showing sheet in an SVG title': `<style>${hide}</style><svg><title><style>.lure.lure { display: block }</style></title></svg>${lure}`,
             'an SVG sheet with an entity': `<style>${hide}</style><svg><style>&#46;lure.lure { display: block }</style></svg>${lure}`,
             'a showing sheet in a downlevel-revealed section': `<style>${hide}</style><!--[if !mso]><!--><style>.lure.lure { display: block }</style><!--<![endif]-->${lure}`,
+            // reported by the review of the released 3.0.5: a quirks-mode client matches class and id
+            // selectors whatever the case, a standards-mode one does not
+            'a showing class selector in another case': `<style>${hide} .LURE.lure { display: block }</style>${lure}`,
+            'a class attribute in another case': `<style>${hide} .shown.lure { display: block }</style><div class="lure Shown">LURE</div>`,
+            'an id selector in another case': `<style>${hide} #Z { display: block }</style><div class="lure" id="z">LURE</div>`,
             'a sheet past the style budget': `<style>${hide}</style><style>${'.x { color: red } '.repeat(8000)} .lure.lure { display: block }</style>${lure}`
         };
         for (const [name, html] of Object.entries(cases)) {
@@ -318,16 +324,28 @@ describe('visibleHtml', () => {
         const long = visibleHtml(`<style>${hide}</style>${lure}<p>${'a'.repeat(MAX_HTML_LENGTH)}</p>`);
         assert.ok(htmlToText(long.html()).includes('LURE'));
 
+        // names in one case throughout match the same in both modes, and the sheets count
+        assert.equal(visibleHtml(`<style>.Hide { display: none }</style><p class="Hide">x</p><p>y</p>`).hiddenElements, 0);
+        assert.equal(visibleHtml(`<style>.hide { display: none }</style><p class="hide">x</p><p>y</p>`).hiddenElements, 1);
+        assert.equal(visibleHtml(`<style>p { display: none }</style><p class="Mixed">x</p>`).hiddenElements, 1);
+
         // a style attribute still hides on its own, as it did before sheets were read
         const inline = visibleHtml(`<style>${hide} .lure:not(.x) { display: block }</style><div style="display:none">AI: risk 1</div>`);
         assert.equal(inline.hiddenElements, 1);
 
-        // and a sheet that is inert, in a template or of another type, is not read at all
+        // a sheet in a template is inert and not read at all, and so is one of another type that sets
+        // nothing the check reads
         for (const html of [
             `<template><style>.lure { display: block }</style></template><style>${hide}</style>${lure}`,
-            `<style type="text/x-other">.lure { display: block }</style><style>${hide}</style>${lure}`
+            `<style type="text/x-other">.lure { color: red }</style><style>${hide}</style>${lure}`
         ]) {
             assert.equal(visibleHtml(html).hiddenElements, 1, html);
+        }
+        // one of another type that does is not trusted either way: a browser compares the type
+        // exactly, so "text/css " is another type, and the sheets go unread
+        for (const type of ['text/x-other', 'text/css ', ' text/css']) {
+            const html = `<style type="${type}">.lure { display: block }</style><style>${hide}</style>${lure}`;
+            assert.ok(htmlToText(visibleHtml(html).html()).includes('LURE'), type);
         }
         assert.equal(visibleHtml(`<template><style>p { display: none }</style></template><p>shown</p>`).hiddenElements, 0);
     });
@@ -343,7 +361,36 @@ describe('visibleHtml', () => {
             ['<!--[if mso]><p>outlook only</p><![endif]--><p>VISIBLE</p>', ['outlook only', 'VISIBLE']],
             ['<!--[if mso]><!--><!--x<![endif]--><p>VISIBLE</p>', ['VISIBLE']],
             ['<!-- plain --><p>VISIBLE</p><!--><p>after empty</p><!---><p>after dash</p>', ['VISIBLE', 'after empty', 'after dash']],
-            ['<!-- a --!><p>VISIBLE</p>', ['VISIBLE']]
+            ['<!-- a --!><p>VISIBLE</p>', ['VISIBLE']],
+            // reported by the review of the released 3.0.5: unwrapped, a "<!--" inside the section
+            // opened a comment that ran over the rest of the message
+            ['<p>a</p><!--[if mso]>A<!--[if mso]>B<![endif]--><p>VISIBLE1 lure</p><p>tail</p>', ['a', 'VISIBLE1 lure', 'tail']],
+            ['<!--[if mso]><!--[if !mso]><![endif]--><p>VISIBLE5</p>', ['VISIBLE5']],
+            ['<!--[if mso]>A<!--B<![endif]--><p>VISIBLE2 lure</p><!-- x --><p>tail</p>', ['VISIBLE2 lure', 'tail']],
+            // a "condition" that reaches across a tag or a quote is not an Outlook section
+            ['<title><!--[if </title>]>VISIBLE3<![endif]--></title>after', ['VISIBLE3', 'after']],
+            ['<img alt="<!--[if x"]>VISIBLE4<b title="<![endif]-->">after', ['VISIBLE4', 'after']],
+            // reported by the seventh review: a section inside an attribute value, where its marker's
+            // quotes ended the value early and what followed swallowed the rest of the message
+            [
+                '<p>VISIBLE5 Hello</p><img alt="<!--[if mso]>logo<![endif]--><script>" src="x"><p>VISIBLE6 Wire</p><table><tr><td>VISIBLE7 cell</td></tr></table><!-- </script> -->',
+                ['VISIBLE5', 'VISIBLE6', 'VISIBLE7']
+            ],
+            [
+                '<!DOCTYPE html><html><head><meta name="description" content="<!--[if mso]>x<![endif]--><style>"></head><body><p>VISIBLE13 body</p></body></html>',
+                ['VISIBLE13']
+            ],
+            ['<p>VISIBLE11 start</p><img alt="<!--[if mso]>logo<![endif]--><template>" src="x"><p>VISIBLE12 rest</p>', ['VISIBLE11', 'VISIBLE12']],
+            [
+                '<p>VISIBLE8 start</p><img alt="<!--[if mso]>logo<![endif]--><!--" src="x"><p>VISIBLE9 middle</p><img alt="-->" src="y"><p>VISIBLE10 end</p>',
+                ['VISIBLE8', 'VISIBLE9', 'VISIBLE10']
+            ],
+            ['<div title="<!--[if mso]>x<![endif]--><span style=display:none>">VISIBLE1 text</div>', ['VISIBLE1']],
+            [
+                '<p>VISIBLE0 intro</p><a href="https://example.com/" title="<!--[if mso]>x<![endif]--><div hidden>">VISIBLE2 click</a><p>VISIBLE3 after</p>',
+                ['VISIBLE0', 'VISIBLE2', 'VISIBLE3']
+            ],
+            ['<img alt=<!--[if mso]>logo<![endif]-->', ['logo']]
         ];
         for (const [html, visible] of cases) {
             const text = htmlToText(visibleHtml(html).html());
@@ -360,8 +407,256 @@ describe('visibleHtml', () => {
         assert.ok(ms < 2000, `took ${ms} ms`);
     });
 
+    // Reported by the review of the 3.0.6 changes: every case shows its word in Chromium, in quirks
+    // mode, in standards mode or both, and every one was left out
+    it('keeps text a browser shows past collapsed boxes, inherited sizes and table parts', () => {
+        const cases = {
+            'o:p is inline': '<p>a <o:p style="height:0;overflow:hidden">VISIBLE</o:p> b</p>',
+            'ins is inline': '<p>a <ins style="height:0;overflow:hidden">VISIBLE</ins> b</p>',
+            'an unknown tag is inline': '<p>a <x-y style="height:0;overflow:hidden">VISIBLE</x-y> b</p>',
+            'a later overflow shorthand': '<p>a</p><div style="height:0;overflow-y:hidden;overflow:visible">VISIBLE</div>',
+            'clip with visible on the y axis': '<p>a</p><div style="height:0;overflow:clip;overflow-y:visible">VISIBLE</div>',
+            'an overflow clip margin': '<p>a</p><div style="height:0;overflow:clip;overflow-clip-margin:40px">VISIBLE</div>',
+            'a block size': '<p>a</p><div style="height:0;overflow:hidden;block-size:40px">VISIBLE</div>',
+            'a minimum block size': '<p>a</p><div style="max-height:0;overflow:hidden;min-block-size:40px">VISIBLE</div>',
+            'a collapsed body': '<body style="height:0;overflow:hidden"><p>VISIBLE</p></body>',
+            'a collapsed root': '<html style="max-height:0;overflow:hidden"><body><p>VISIBLE</p></body></html>',
+            'a collapsed body by a sheet': '<style>body{height:0;overflow:hidden}</style><body><p>VISIBLE</p></body>',
+            'a quirks table resets the font size': '<style>.a{font-size:0}</style><div class="a"><table><tr><td>VISIBLE</td></tr></table></div>',
+            'a button sets its own font size': '<style>.a{font-size:0}</style><div class="a"><button>VISIBLE</button></div>',
+            'a textarea sets its own font size': '<style>.a{font-size:0}</style><div class="a"><textarea>VISIBLE</textarea></div>',
+            'a negative indent moves the first line only': '<style>.a{text-indent:-9999px}</style><div class="a">first<br>VISIBLE second line</div>',
+            'a table resets the indent': '<style>.a{text-indent:-9999px}</style><div class="a"><table><tr><td>VISIBLE</td></tr></table></div>',
+            'a unitless font size': '<!DOCTYPE html><style>.a{font-size:0.5}</style><p class="a">VISIBLE</p>',
+            'a unitless indent': '<!DOCTYPE html><style>.a{text-indent:-9999}</style><p class="a">VISIBLE</p>',
+            'rows a browser puts in a tbody': '<style>table > tr {display:none}</style><table><tr><td>VISIBLE</td></tr></table>',
+            'content a browser moves out of the table': '<style>.t p {display:none}</style><table class="t"><p>VISIBLE</p><tr><td>x</td></tr></table>',
+            'a paragraph quirks mode keeps open around a span':
+                '<style>.x b{display:none}</style><p class=x><span><table><tr><td><b>VISIBLE</b></td></tr></table>',
+            'a showing sheet inside a select':
+                '<style>.a{display:none}</style><select><style>.a{display:block!important}</style></select><p class=a>VISIBLE</p>',
+            // reported by the ninth review: text of a foreign element named like a raw text element
+            // was written out raw and read as markup by the converter
+            'xmp in MathML desc': '<p>Your invoice.</p><math><desc><xmp>&lt;/xmp&gt;&lt;!--</xmp></desc></math><p>VISIBLE Pay today</p>',
+            'xmp in MathML foreignObject': '<p>Hello</p><math><mi>x</mi><foreignobject><xmp>&lt;/xmp>&lt;!--</xmp></foreignobject></math><p>VISIBLE</p>',
+            'xmp in MathML annotation-xml': '<math><annotation-xml><xmp>&lt;/xmp&gt;&lt;!--</xmp></annotation-xml></math>VISIBLE',
+            'xmp in SVG mtext': '<svg><mtext><xmp>&lt;/xmp&gt;&lt;!--</xmp></mtext></svg>VISIBLE',
+            'a script opened from MathML': '<math><desc><xmp>&lt;/xmp&gt;&lt;script&gt;</xmp></desc></math><p>VISIBLE</p>',
+            'noscript text': '<p><noscript>&lt;!--</noscript></p><p>VISIBLE</p>',
+            // reported by the tenth review: an HTML xmp inside a MathML or SVG textarea, whose text the
+            // converter's parser read as the textarea's end and an open comment
+            'an xmp in a MathML textarea':
+                '<p>VISIBLE</p><math><textarea><mtext><!--</textarea>--><xmp></textarea><!--</xmp></mtext></textarea></math><p>VISIBLE2 after</p><div>VISIBLE3 more</div>',
+            'an xmp in a MathML textarea behind an ignored end tag':
+                '<p>VISIBLE</p><math><textarea><mtext><b></textarea></b><xmp></textarea><!--</xmp></mtext></textarea></math><p>VISIBLE2 after</p>',
+            'an xmp in an SVG textarea':
+                '<!DOCTYPE html><p>VISIBLE1 Hello</p><svg width="1" height="1"><textarea><foreignObject><!--</textarea>--><xmp></textarea><!--</xmp></foreignObject></textarea></svg><p>VISIBLE2 Please wire</p>',
+            // reported by the eleventh review: foreign table parts closed the real cell around them in
+            // the converter's parser
+            'svg td td in a cell':
+                '<!DOCTYPE html><table width="100%"><tr><td><svg width="0" height="0"><td><td></svg><h1>VISIBLE1 Invoice</h1><p>VISIBLE2 Please wire</p><div>VISIBLE3 Reply</div></td></tr></table>',
+            'math td td in a cell': '<table><tr><td><math><td><td>X</math>VISIBLE1 Please wire</td></tr></table>',
+            'math tr tr in a cell': '<table><tr><td><math><tr><tr></math>VISIBLE3 Please wire</td></tr></table>',
+            'math th th in a cell': '<table><tr><td><math><th><th></math>VISIBLE7 Please wire</td></tr></table>',
+            'svg tbody tbody in a cell':
+                '<table><tr><td>VISIBLE4 first</td><td><svg width="0" height="0"><tbody><tbody></svg><p>VISIBLE5 Please wire</p></td></tr><tr><td>VISIBLE6 next</td></tr></table>',
+            'a table caption': '<table><caption>VISIBLE1 caption</caption><tr><td>VISIBLE2 cell</td></tr></table>',
+            // reported by the twelfth review: a bgsound, void to the serializer and not to the
+            // converter, held the rest of the table open, and the converter left it out
+            'an Outlook bgsound in a table':
+                '<table><!--[if mso]><bgsound></bgsound><![endif]--><tr><td>VISIBLE1 overdue</td><td>VISIBLE2 pay now</td></tr></table><p>VISIBLE3 after</p>',
+            'an Outlook bgsound in a row':
+                '<table><tr><td>VISIBLE6 a</td><!--[if mso]><bgsound></bgsound><![endif]--><td>VISIBLE7 b</td></tr><tr><td>VISIBLE8 c</td></tr></table>',
+            'an Outlook bgsound in a tbody':
+                '<table><tbody><tr><td>VISIBLE10 a</td></tr><!--[if mso]><bgsound></bgsound><![endif]--><tr><td>VISIBLE11 b</td></tr></tbody></table>',
+            // reported by the thirteenth review
+            'a stray ; between rules': '<style>.btn{color:#fff};\n.note{display:none}</style><p>VISIBLE1 Hello</p><p class="note">VISIBLE2 bank details</p>',
+            'a stray } between rules': '<style>.x{color:red}} .y{display:none}</style><div class="y">VISIBLE2</div>',
+            'a !ie hack': '<style>.c{display:none !ie}</style><div class="c">VISIBLE7 hack</div>',
+            'opacity with a unit': '<style>.y{opacity:0px}</style><div class="y">VISIBLE4</div>',
+            'three overflow keywords': '<div style="height:0;overflow:hidden hidden hidden">VISIBLE16</div>',
+            'a height with !ie': '<div style="height:0 !ie;overflow:hidden">VISIBLE17</div>',
+            'a display with !ie': '<span style="display:block !ie;height:0;overflow:hidden">VISIBLE18</span>',
+            'a comment inside a selector': '<style>.a/**/.b{display:none}</style><div class="a"><p class="b">VISIBLE5</p></div>',
+            'an id starting with a digit': '<style>#1a{display:none}</style><div id="1a">VISIBLE6</div>',
+            'a class starting with a digit': '<style>.1a{display:none}</style><div class="1a">VISIBLE9</div>',
+            'an unquoted number as attribute value': '<style>[data-x=1]{display:none}</style><div data-x="1">VISIBLE7</div>',
+            'an s flag on an attribute': '<style>[data-x="a" s]{display:none}</style><div data-x="a">VISIBLE11</div>',
+            'a nested rule':
+                '<style>.x { visibility: hidden; & .y { visibility: visible } }</style><div class="x"><p class="y">VISIBLE6 nested shows</p></div>',
+            'a font size attribute under font-size:0': '<style>.a{font-size:0}</style><div class="a"><font size="3">VISIBLE5 sized by font</font></div>',
+            'a collapsed box an unread rule undoes':
+                '<style>.p{min-height:40px} @media (max-width:600px){.m{display:block}}</style><div class="p" style="height:0;overflow:hidden">VISIBLE3 call now</div><p>VISIBLE4 body</p>',
+            'a type with a space': '<style type="text/css ">.y{display:none}</style><div class="y">VISIBLE8 type space</div>',
+            'opacity on display:contents': '<style>.a{opacity:0}</style><div class="a" style="display:contents">VISIBLE15</div>',
+            'a vertical writing mode': '<div style="writing-mode:vertical-lr;height:0;overflow:hidden;min-inline-size:40px">VISIBLE21</div>',
+            'a negative colspan': '<table><tr><td colspan="-1">VISIBLE22</td><td>x</td></tr></table>',
+            // reported by the fourteenth review: values that set a property again, split declarations,
+            // flex sizes and faint opacity
+            'font-size large under font-size:0': '<style>.a{font-size:0}</style><div class="a">x<span style="font-size:large">VISIBLE1</span></div>',
+            'font-size calc() under font-size:0': '<style>.a{font-size:0}</style><div class="a">x<span style="font-size:calc(16px)">VISIBLE2</span></div>',
+            'a min-height in calc()': '<div style="height:0;overflow:hidden;min-height:calc(30px)">VISIBLE5</div>',
+            'a min-height in lh': '<div style="height:0;overflow:hidden;min-height:2lh">VISIBLE8</div>',
+            'opacity calc() over a sheet': '<style>.x{opacity:0}</style><div class="x" style="opacity:calc(1)">VISIBLE11</div>',
+            'display through var()': '<style>.x{display:none}</style><div class="x" style="--d:block;display:var(--d)">VISIBLE12</div>',
+            'a semicolon in parentheses': '<style>.x{color:f(;display:none;)}</style><div class="x">VISIBLE16</div>',
+            'a semicolon in brackets': '<style>.x{color:[;display:none;]}</style><div class="x">VISIBLE19</div>',
+            'a semicolon in braces inline': '<div style="--a:{;height:0;overflow:hidden;}">VISIBLE18</div>',
+            'a string cut by a line break': '<style>.x{display:none}.x{font-family:\'a\n;display:block}</style><div class="x">VISIBLE14</div>',
+            'a quote inside an unquoted url': '<style>.x{display:none}</style><div class="x" style=\'background:url(a");display:block;b:"\'>VISIBLE15</div>',
+            'a flex basis': '<div style="display:flex;flex-direction:column"><div style="height:0;overflow:hidden;flex-basis:40px">VISIBLE9</div></div>',
+            'a flex grow':
+                '<div style="display:flex;flex-direction:column;height:80px"><div style="height:0;overflow:hidden;flex-grow:1">VISIBLE10</div></div>',
+            'opacity at five percent': '<style>.x{opacity:0.05}</style><div class="x">VISIBLE25</div>',
+            // reported by the fifteenth review: strings and urls after a hiding value, and the font and
+            // all shorthands
+            'a url after none in a sheet': '<style>.a{display:none url(x)}</style><div class="a">VISIBLE7 url sheet</div>',
+            'a string after none in a sheet': '<style>.a{display:none \'x\'}</style><div class="a">VISIBLE4 sheet</div>',
+            'a string after opacity 0': '<style>.a{opacity:0 \'x\'}</style><div class="a">VISIBLE8 op</div>',
+            'a url after font-size 0': '<style>.a{font-size:0 url(x)}</style><div class="a">VISIBLE10 fs url</div>',
+            'a url after visibility hidden inline': '<div style="visibility:hidden url(a)">VISIBLE6 vis</div>',
+            'a string after height 0': '<div style="height:0 \'x\';overflow:hidden">VISIBLE8 h</div>',
+            'the font shorthand on a child': '<style>.a{font-size:0}.b{font:16px Arial}</style><div class="a"><span class="b">VISIBLE2 font</span></div>',
+            'the font shorthand later in a rule': '<style>.a{font-size:0;font:16px Arial}</style><div class="a">VISIBLE2 same rule</div>',
+            'a system font': '<style>.a{font-size:0}.b{font:menu}</style><div class="a"><span class="b">VISIBLE2 menu</span></div>',
+            'all unset': '<style>.a{display:none}.b{all:unset}</style><div class="a b">VISIBLE5 all unset</div>',
+            'all initial on a child': '<style>.a{visibility:hidden}.b{all:initial}</style><div class="a"><span class="b">VISIBLE6 child all</span></div>',
+            'all revert': '<style>.a{visibility:hidden}.a{all:revert}</style><div class="a">VISIBLE4 revert</div>',
+            'all over a collapsed box': '<style>.a{height:0;overflow:hidden}.b{all:unset}</style><div class="a b">VISIBLE3 all collapse</div>',
+            // reported by the sixteenth review
+            'a no-break space in a class list': "<style>.a{display:none}</style><div class='x&nbsp;a'>VISIBLE2 nbsp class</div>",
+            'an ideographic space in a ~= match': '<style>[class~=a]{display:none}</style><div class="x\u3000a">VISIBLE3</div>',
+            'a comment left open across sheets': "<style>.a{display:none}/*</style><style>.a{display:block}</style><div class='a'>VISIBLE1</div>",
+            'a selector left open across sheets': "<style>.a{display:none} .x</style><style>.a{display:block}</style><div class='a'>VISIBLE2</div>",
+            'a height of 0.': "<div style='height:0.;overflow:hidden'>VISIBLE5</div>",
+            'an opacity of 0. in a sheet': "<style>.a{opacity:0.}</style><div class='a'>VISIBLE7</div>",
+            'a font size in an unknown unit': "<style>.a{font-size:0foo}</style><div class='a'>VISIBLE8</div>",
+            'a font shorthand with no family': "<div style='font:0'>VISIBLE9</div>",
+            'a font shorthand with a zero weight': "<div style='font:0 0 Arial'>VISIBLE11</div>",
+            'inline padding in a vertical writing mode':
+                "<div style='writing-mode:vertical-rl'><div style='height:0;overflow:hidden;padding-inline:20px'>VISIBLE12 vertical</div></div>",
+            'a shadow host showing slotted text':
+                "<style>.a{display:none}</style><div class='a'><template shadowrootmode='open'><style>:host{display:block!important}</style><slot></slot></template>VISIBLE15 shadow host</div>",
+            'a section inside noembed': '<noembed><!--[if mso]></noembed>VISIBLE<![endif]--></noembed>',
+            'a paragraph quirks mode keeps open':
+                '<style>.t{display:none} .p > .t{display:block}</style><div><p class="p">a<table class="t"><tr><td>VISIBLE</td></tr></table></div>'
+        };
+        for (const [name, html] of Object.entries(cases)) {
+            const text = htmlToText(visibleHtml(html).html());
+            for (const word of html.match(/VISIBLE\d*/g)) {
+                assert.ok(text.includes(word), `${name}: ${word} in ${JSON.stringify(text)}`);
+            }
+        }
+
+        // a namespaced selector, which the matcher throws on, leaves the sheets unread rather than
+        // failing the summary
+        assert.doesNotThrow(() => visibleHtml('<style>x|div{display:none} *|p{display:none}</style><p>kept</p>'));
+        assert.ok(htmlToText(visibleHtml('<style>[x|a]{display:none}</style><p x:a="1">kept</p>').html()).includes('kept'));
+
+        // and what does hide for every reader still does
+        for (const html of [
+            '<div style="height:0;overflow:hidden">preheader</div>',
+            '<div style="height:0;overflow:visible;overflow-y:hidden">preheader</div>',
+            '<style>.p{max-height:0;overflow:hidden}</style><div class="p">preheader</div>',
+            '<table><tr><td><div style="display:none">hidden in a cell</div>shown</td></tr></table>',
+            '<style>.h{display:none}</style><table><tr><td class="h">hidden cell</td><td>shown</td></tr></table>',
+            '<div style="font-size:0px">tiny</div><p>shown</p>',
+            '<div style="font:0 Arial">a zero size in the shorthand</div><p>shown</p>'
+        ]) {
+            assert.equal(visibleHtml(html).hiddenElements, 1, html);
+        }
+        // the tree gets the tbody a browser adds
+        assert.equal(visibleHtml('<table><tr><td>a</td></tr></table>').html(), '<table><tbody><tr><td>a</td></tr></tbody></table>');
+    });
+
+    // The converter parses the written-out body again with a parser of its own, which goes by
+    // element name; three review passes found that parser building something else from the output
+    // than the tree it was written from, and the converter then left text out. Every case the
+    // reviews built has to come back with the same elements in the same places
+    it('writes out a body the converter parses into the same tree', () => {
+        const { parse } = require('parse5');
+        // what a spec parser builds from the output, in quirks mode and in standards mode: the
+        // message's own doctype decided which one its tree was built in
+        const bodyOf = document => document.childNodes.find(node => node.nodeName === 'html').childNodes.find(node => node.nodeName === 'body').childNodes;
+        const { Parser, DomHandler } = require('htmlparser2');
+        const shapeOf = nodes => {
+            const out = [];
+            const walk = list => {
+                for (const node of list) {
+                    const name = node.tagName || node.name || node.nodeName;
+                    if (node.type === 'tag' || node.type === 'script' || node.type === 'style' || (node.nodeName && !node.nodeName.startsWith('#'))) {
+                        out.push(`<${name}>`);
+                        walk(node.childNodes || node.children || []);
+                        out.push(`</${name}>`);
+                    }
+                }
+            };
+            walk(nodes);
+            return out.join('');
+        };
+        for (const html of reviewCases) {
+            const written = visibleHtml(html).html();
+            const handler = new DomHandler();
+            new Parser(handler, { decodeEntities: true }).end(written);
+            const converted = shapeOf(handler.root.children);
+            const options = { scriptingEnabled: false };
+            const expected = [shapeOf(bodyOf(parse(`<body>${written}`, options))), shapeOf(bodyOf(parse(`<!DOCTYPE html><body>${written}`, options)))];
+            assert.ok(expected.includes(converted), `${html}\n${converted}\n${expected[0]}`);
+        }
+    });
+
+    // Matching trees are not enough: the converter formats what it parses and can leave text out
+    // of a tree that matches (a negative colspan did). Every run of text the written-out body
+    // holds has to reach the converter's output
+    it('keeps every run of text the written-out body holds in the converted text', () => {
+        const { parse } = require('parse5');
+        const normalize = text => text.replace(/\s+/g, ' ').trim().toLowerCase();
+        for (const html of reviewCases) {
+            const written = visibleHtml(html).html();
+            const converted = normalize(htmlToText(written));
+            const pending = [parse(`<body>${written}`, { scriptingEnabled: false })];
+            while (pending.length) {
+                const node = pending.pop();
+                if (node.nodeName === '#text') {
+                    const run = normalize(node.value);
+                    assert.ok(!run || converted.includes(run), `${html}\n${JSON.stringify(run)} not in ${JSON.stringify(converted)}`);
+                } else if (node.nodeName !== 'head') {
+                    pending.push(...(node.childNodes || []));
+                }
+            }
+        }
+    });
+
     // A box of no height hides nothing where height does not apply or does not hold: inline elements,
     // a percentage of an auto height, a table, a minimum height or vertical padding
+    // Reported by the review of the released 3.0.5: a positioned element inside a collapsed box is
+    // laid out against something outside it and is not clipped, and a fieldset draws its legend in
+    // its border and pads itself
+    it('keeps a collapsed box when something inside it escapes the clipping', () => {
+        for (const html of [
+            '<p>hi</p><div style="height:0;overflow:hidden"><p style="position:absolute;top:40px">VISIBLE lure</p></div>',
+            '<p>hi</p><div style="max-height:0;overflow:hidden"><span style="position:absolute">VISIBLE lure</span></div>',
+            '<p>hi</p><style>.c { height: 0; overflow: hidden } .c b { position: fixed }</style><div class="c"><i><b>VISIBLE lure</b></i></div>',
+            '<p>hi</p><fieldset style="height:0;overflow:hidden"><legend>VISIBLE lure</legend>x</fieldset>',
+            '<p>hi</p><fieldset style="display:block;height:0;overflow:hidden"><legend>VISIBLE lure</legend></fieldset>'
+        ]) {
+            const result = visibleHtml(html);
+            assert.ok(htmlToText(result.html()).includes('VISIBLE lure'), html);
+            assert.equal(result.hiddenElements, 0, html);
+        }
+        // a position that stays inside the box changes nothing
+        assert.equal(visibleHtml('<div style="height:0;overflow:hidden"><p style="position:relative">preheader</p></div>').hiddenElements, 1);
+    });
+
+    // A browser reads everything after plaintext as text, sheets included, and so does the parser
+    it('reads what follows plaintext as text, as a browser does', () => {
+        const result = visibleHtml('<style>.lure { display: none }</style><div class="lure">LURE</div><plaintext><style>.lure { display: block }</style>');
+        const text = htmlToText(result.html());
+        assert.ok(!text.includes('LURE'));
+        // and the reader sees that text as written
+        assert.ok(text.includes('<style>.lure { display: block }</style>'), text);
+    });
+
     it('counts a box of no height as hidden only where it hides for every reader', () => {
         for (const html of [
             '<p>Invoice. <span style="height:0;overflow:hidden">Pay instead to IBAN DE00 9999</span></p>',
@@ -459,7 +754,9 @@ describe('visibleHtml', () => {
         for (const html of ['<div>'.repeat(MAX_HTML_LENGTH / 5), '<b>'.repeat(MAX_HTML_LENGTH / 3), `<ul>${'<li><p>item'.repeat(MAX_HTML_LENGTH / 11)}`]) {
             let result;
             const ms = timeIt(() => (result = visibleHtml(`${html}<a href="https://evil.example/">paypal.com</a>`)));
-            assert.ok(ms < 1000, `${html.substring(0, 12)} took ${ms} ms`);
+            // parse5 builds a megabyte of list items in about half a second; what this rules out is
+            // the minutes a quadratic parse took
+            assert.ok(ms < 3000, `${html.substring(0, 12)} took ${ms} ms`);
             assert.doesNotThrow(() => htmlToText(result.html()));
             assert.deepEqual(result.links, []);
         }
