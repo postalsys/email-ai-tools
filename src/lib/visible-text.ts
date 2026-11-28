@@ -1099,14 +1099,16 @@ function insideParagraph(element: HtmlElement): boolean {
     return false;
 }
 
-// What each part of a table holds as a browser builds it
-const TABLE_PART_CONTENT: Record<string, Set<string>> = {
-    table: new Set(['caption', 'colgroup', 'thead', 'tbody', 'tfoot', 'tr', 'script', 'style', 'template']),
-    thead: new Set(['tr', 'script', 'style', 'template']),
-    tbody: new Set(['tr', 'script', 'style', 'template']),
-    tfoot: new Set(['tr', 'script', 'style', 'template']),
-    tr: new Set(['td', 'th', 'script', 'style', 'template'])
-};
+// What each part of a table holds as a browser builds it. A Map, not an object: it is looked up by
+// element name, and an element named "constructor" would find what every object inherits
+const ROW_GROUP_CONTENT = new Set(['tr', 'script', 'style', 'template']);
+const TABLE_PART_CONTENT = new Map<string, Set<string>>([
+    ['table', new Set(['caption', 'colgroup', 'thead', 'tbody', 'tfoot', 'tr', 'script', 'style', 'template'])],
+    ['thead', ROW_GROUP_CONTENT],
+    ['tbody', ROW_GROUP_CONTENT],
+    ['tfoot', ROW_GROUP_CONTENT],
+    ['tr', new Set(['td', 'th', 'script', 'style', 'template'])]
+]);
 
 function findTable(part: HtmlElement): HtmlElement | null {
     for (let node: HtmlElement | null = part; node; node = node.parent && isTag(node.parent) ? node.parent : null) {
@@ -1131,10 +1133,10 @@ function placeSection(comment: HtmlNode, content: string, document: HtmlDocument
         const placed = builder.fragment(parent, content);
         // a table part holds only the parts that belong in it; the parser moves anything else out in
         // front of the table, which a fragment has none of, so that move is made here
-        const allowed = TABLE_PART_CONTENT[parent.name];
+        const allowed = TABLE_PART_CONTENT.get(parent.name);
         const table = allowed ? findTable(parent) : null;
         for (const child of placed) {
-            if (table && ((isTag(child) && !allowed.has(child.name)) || (isText(child) && /\S/.test(child.data)))) {
+            if (table && allowed && ((isTag(child) && !allowed.has(child.name)) || (isText(child) && /\S/.test(child.data)))) {
                 prepend(table, child);
             } else {
                 prepend(comment, child);
@@ -1433,6 +1435,9 @@ const RAW_TEXT_NAMES = new Set(['textarea', 'xmp', 'plaintext']);
 // command or isindex is an ordinary element the converter would close at once
 const VOID_TO_PARSER_ONLY = 'bgsound';
 const VOID_TO_CONVERTER_ONLY = new Set(['command', 'isindex', 'image']);
+// Names the converter's selector picker looks up in a plain object: an element named "constructor"
+// finds what every object inherits there, and the conversion throws
+const OBJECT_MEMBER_NAMES = new Set(Object.getOwnPropertyNames(Object.prototype).map(name => name.toLowerCase()));
 
 /**
  * Renames what the text converter's own parser would build otherwise than the tree here, so the
@@ -1447,6 +1452,8 @@ const VOID_TO_CONVERTER_ONLY = new Set(['command', 'isindex', 'image']);
  *   the serializer writes no self-closing tag and no CDATA, the only things the converter reads
  *   otherwise inside foreign content
  * - it writes a table out from its cells only, so a caption moves out in front of its table
+ * - it throws on an element named after a member of every object, such as "constructor", which
+ *   becomes a span
  * - it and the serializer disagree about which elements are void (see VOID_TO_PARSER_ONLY): an
  *   Outlook-only bgsound in a table, written with no end tag, held the rest of the table open
  */
@@ -1466,6 +1473,7 @@ function neutralizeForConverter(root: HtmlDocument): void {
             node.name === 'caption' ||
             node.name === VOID_TO_PARSER_ONLY ||
             VOID_TO_CONVERTER_ONLY.has(node.name) ||
+            OBJECT_MEMBER_NAMES.has(node.name) ||
             isForeign(node),
         root.children
     );
@@ -1473,7 +1481,7 @@ function neutralizeForConverter(root: HtmlDocument): void {
         if (element.name === VOID_TO_PARSER_ONLY) {
             // a void element, which never shows text
             removeElement(element);
-        } else if (isForeign(element) || VOID_TO_CONVERTER_ONLY.has(element.name)) {
+        } else if (isForeign(element) || VOID_TO_CONVERTER_ONLY.has(element.name) || OBJECT_MEMBER_NAMES.has(element.name)) {
             element.name = 'span';
         } else if (element.name === 'caption') {
             // the converter writes a table out from its cells and leaves a caption out; a reader

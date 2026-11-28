@@ -87,6 +87,14 @@ describe('visibleHtml', () => {
 
     // A style attribute was the only place hiding was looked for, so a class and a rule in the
     // head got the same text past the check and in front of the model
+    it('reads an element named after an inherited object property', () => {
+        for (const name of ['constructor', 'tostring', 'valueof', 'hasownproperty', '__proto__']) {
+            const html = `<table><tr><td><${name}><!--[if mso]><b>outlook text</b><![endif]--></${name}></td></tr></table><p>after</p>`;
+            const text = htmlToText(visibleHtml(html).html());
+            assert.ok(text.includes('outlook text') && text.includes('after'), name);
+        }
+    });
+
     it('reads a node with a hundred thousand children without overflowing the stack', () => {
         const text = htmlToText(visibleHtml('first' + '<br>'.repeat(200000) + 'last').html());
         assert.ok(text.includes('first') && text.includes('last'));
