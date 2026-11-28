@@ -792,11 +792,6 @@ function gather(document: HtmlDocument, builder: TreeBuilder): Gathered {
             // style element there, where the parser here keeps its text
             found.unreadableStyle = true;
         }
-        if (node.name === 'plaintext') {
-            // its content is text the reader sees as written; as a pre it is written out escaped, so
-            // the converter does not read it as markup again
-            node.name = 'pre';
-        }
         if (node.name !== 'template') {
             // a template's content is never rendered, its sheets included
             pending.push(...[...node.children].reverse());
@@ -1070,6 +1065,26 @@ function collectLinks(document: HtmlDocument): MessageLink[] {
     return targets.map(node => ({ href: node.attribs.href || node.attribs.action, text: linkText(node) }));
 }
 
+// The elements the text converter's own parser reads as raw text whatever their namespace, beside
+// script, style and title, which never reach it (HIDDEN_TAGS). Plaintext is read as raw text by a
+// browser and written out raw by the serializer
+const RAW_TEXT_NAMES = new Set(['textarea', 'xmp', 'plaintext']);
+const HTML_NAMESPACE = 'http://www.w3.org/1999/xhtml';
+
+/**
+ * Renames what the converter would read as raw text, so the document it parses is the one built
+ * here: every "<" in text is then written out escaped and read back as text. The serializer writes
+ * an HTML xmp or plaintext raw, and the converter's parser goes by name, so a MathML or SVG textarea
+ * holding an HTML xmp let "</textarea><!--" in the xmp's text end the textarea there and open a
+ * comment over the rest of the message. In HTML they become a pre, which shows text as written, as
+ * they do; elsewhere a span
+ */
+function neutralizeRawText(root: HtmlDocument): void {
+    for (const element of findAll(node => RAW_TEXT_NAMES.has(node.name), root.children)) {
+        element.name = (element.namespace ?? HTML_NAMESPACE) === HTML_NAMESPACE ? 'pre' : 'span';
+    }
+}
+
 /**
  * Parses an HTML message once: every link it carries, for the checks, and the document as the
  * reader sees it, for the model
@@ -1081,6 +1096,7 @@ function visibleHtml(html: string): VisibleHtml {
     // the rules are read before the style elements go with everything else that is not rendered
     const walk = new Walk(readStyle(parsed));
     stripHidden(document, walk);
+    neutralizeRawText(document);
     // the parser builds a head and a body around any message, and moves what a browser shows out of
     // the head; the converter reads the body. Written out by the parser's own serializer, which
     // escapes text by namespace: a serializer that goes by name writes the text of a MathML or SVG

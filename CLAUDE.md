@@ -68,6 +68,9 @@ which dependencies this library may use.
   stops the build past `MAX_NESTING` (500) levels. Write the result out with parse5's
   serializer, never dom-serializer: that one escapes by element name, and a MathML
   `xmp` written raw let the converter read a comment over the rest of a message.
+  Before writing out, elements the converter's parser reads as raw text by name
+  (textarea, xmp, plaintext) are renamed (`neutralizeRawText()`), so every `<` in
+  text reaches it escaped; a foreign textarea holding an xmp did the same otherwise.
 - `src/lib/signals.ts` - checks run in code before the model sees the email
   (executable attachments, link text naming another host than its target,
   lookalike domains, display name and reply address mismatches, verified

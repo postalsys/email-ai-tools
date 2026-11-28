@@ -434,12 +434,23 @@ describe('visibleHtml', () => {
             'xmp in SVG mtext': '<svg><mtext><xmp>&lt;/xmp&gt;&lt;!--</xmp></mtext></svg>VISIBLE',
             'a script opened from MathML': '<math><desc><xmp>&lt;/xmp&gt;&lt;script&gt;</xmp></desc></math><p>VISIBLE</p>',
             'noscript text': '<p><noscript>&lt;!--</noscript></p><p>VISIBLE</p>',
+            // reported by the tenth review: an HTML xmp inside a MathML or SVG textarea, whose text the
+            // converter's parser read as the textarea's end and an open comment
+            'an xmp in a MathML textarea':
+                '<p>VISIBLE</p><math><textarea><mtext><!--</textarea>--><xmp></textarea><!--</xmp></mtext></textarea></math><p>VISIBLE2 after</p><div>VISIBLE3 more</div>',
+            'an xmp in a MathML textarea behind an ignored end tag':
+                '<p>VISIBLE</p><math><textarea><mtext><b></textarea></b><xmp></textarea><!--</xmp></mtext></textarea></math><p>VISIBLE2 after</p>',
+            'an xmp in an SVG textarea':
+                '<!DOCTYPE html><p>VISIBLE1 Hello</p><svg width="1" height="1"><textarea><foreignObject><!--</textarea>--><xmp></textarea><!--</xmp></foreignObject></textarea></svg><p>VISIBLE2 Please wire</p>',
             'a section inside noembed': '<noembed><!--[if mso]></noembed>VISIBLE<![endif]--></noembed>',
             'a paragraph quirks mode keeps open':
                 '<style>.t{display:none} .p > .t{display:block}</style><div><p class="p">a<table class="t"><tr><td>VISIBLE</td></tr></table></div>'
         };
         for (const [name, html] of Object.entries(cases)) {
-            assert.ok(htmlToText(visibleHtml(html).html()).includes('VISIBLE'), name);
+            const text = htmlToText(visibleHtml(html).html());
+            for (const word of html.match(/VISIBLE\d*/g)) {
+                assert.ok(text.includes(word), `${name}: ${word} in ${JSON.stringify(text)}`);
+            }
         }
 
         // and what does hide for every reader still does
