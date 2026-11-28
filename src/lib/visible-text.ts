@@ -85,6 +85,10 @@ const CONDITIONAL_OPEN = /^\[if [^\]<>"']{0,200}\]>/i;
 const REVEALED_OPEN_REST = /^<!(?:--\s*)?$/;
 const CONDITIONAL_CLOSE = '<![endif]';
 
+const HTML_NAMESPACE = 'http://www.w3.org/1999/xhtml';
+// Whether an element is SVG or MathML content rather than HTML
+const isForeign = (element: HtmlElement): boolean => (element.namespace ?? HTML_NAMESPACE) !== HTML_NAMESPACE;
+
 // What JavaScript takes as whitespace and HTML and CSS do not: a no-break space or an ideographic
 // space is part of a name to them, a vertical tab a character of its own
 const NON_ASCII_SPACE = /[^\S \t\n\f\r]/;
@@ -118,30 +122,51 @@ function skipNoise(text: string, i: number): number {
     return text.length;
 }
 
-// The text without its comments, and without its quoted strings unless `keepStrings`, in one pass.
-// A declaration carries no strings worth reading and its comments separate (they become a space); a
-// selector keeps its strings, and a comment in it joins what is around it, as tokenizing CSS does
-function withoutNoise(input: string, keepStrings: boolean): string {
+// The text without its comments, its quoted strings kept, in one pass. A comment in a selector
+// joins what is around it, as tokenizing CSS does: ".a/**/.b" is ".a.b"
+function withoutComments(input: string): string {
     let output = '';
     let from = 0;
     for (let i = 0; i < input.length;) {
         const end = skipNoise(input, i);
         if (end === i) {
             i++;
-        } else if (keepStrings && input[i] !== '/') {
+        } else if (input[i] !== '/') {
             i = end;
         } else {
-            // ".a/**/.b" is ".a.b" in a selector
-            output += input.substring(from, i) + (keepStrings ? '' : ' ');
+            output += input.substring(from, i);
             i = from = end;
         }
     }
     return output + input.substring(from);
 }
 
+// A zero as CSS writes one, a digit after any dot ("0." is no number), followed by a unit
+const cssZero = (units: string): RegExp => new RegExp(`^(?:0+(?:\\.0+)?|\\.0+)(?:${units})?$`);
+const ABSOLUTE_ZERO = cssZero('px|pt|pc|em|rem|ex|ch|cm|mm|in|q|vh|vw|vmin|vmax');
+const ZERO_FONT_SIZE = cssZero('px|pt|pc|em|rem|ex|ch|cap|ic|lh|rlh|cm|mm|in|q|vh|vw|vmin|vmax|vb|vi|svh|svw|lvh|lvw|dvh|dvw|cqw|cqh|cqi|cqb|cqmin|cqmax|%');
+const ZERO_OPACITY = cssZero('%');
+
 // A list of declarations as lower-case property and value pairs, each marked when it carries
 // "!important", in the order they apply: a later one for the same property wins
 type Declarations = Array<[string, string, boolean]>;
+
+// Sizes that set the height again in other words, and a margin the clipping is drawn out by
+const COLLAPSE_UNDOING = [
+    'block-size',
+    'min-block-size',
+    'max-block-size',
+    'inline-size',
+    'min-inline-size',
+    'max-inline-size',
+    'overflow-clip-margin',
+    // a flex item's size along a column is set by these, whatever its height
+    'flex',
+    'flex-basis',
+    'flex-grow',
+    '-webkit-box-flex',
+    '-webkit-box-flex-group'
+];
 
 // The properties the hiding check reads. A style sheet rule that sets none of them cannot hide an
 // element or show one again, so it is not matched at all
@@ -159,19 +184,8 @@ const HIDING_PROPERTIES = new Set([
     'overflow-y',
     // read for what a collapsed box cannot clip (see Walk), or sizes it after all (isCollapsed())
     'position',
-    'block-size',
-    'min-block-size',
-    'max-block-size',
-    'inline-size',
-    'min-inline-size',
-    'max-inline-size',
-    'overflow-clip-margin',
     'writing-mode',
-    'flex',
-    'flex-basis',
-    'flex-grow',
-    '-webkit-box-flex',
-    '-webkit-box-flex-group',
+    ...COLLAPSE_UNDOING,
     // shorthands that set what the check reads: the font size, and every property at once
     'font',
     'all',
@@ -317,26 +331,9 @@ const UNCOLLAPSIBLE_TAGS = new Set(['html', 'body', 'fieldset', 'legend', 'dialo
 
 const BLOCK_DISPLAYS = new Set(['block', 'inline-block', 'flex', 'inline-flex', 'grid', 'inline-grid', 'list-item', 'flow-root']);
 
-// Sizes that set the height again in other words, and a margin the clipping is drawn out by
-const COLLAPSE_UNDOING = [
-    'block-size',
-    'min-block-size',
-    'max-block-size',
-    'inline-size',
-    'min-inline-size',
-    'max-inline-size',
-    'overflow-clip-margin',
-    // a flex item's size along a column is set by these, whatever its height
-    'flex',
-    'flex-basis',
-    'flex-grow',
-    '-webkit-box-flex',
-    '-webkit-box-flex-group'
-];
-
 // A length of zero that holds whatever the box sits in. A percentage is resolved against the parent
 // and becomes auto when the parent's height is, which is the usual case
-const isAbsoluteZero = (value: string | undefined): boolean => /^(?:0+(?:\.0+)?|\.0+)(?:px|pt|pc|em|rem|ex|ch|cm|mm|in|q|vh|vw|vmin|vmax)?$/.test(value || '');
+const isAbsoluteZero = (value: string | undefined): boolean => ABSOLUTE_ZERO.test(value || '');
 
 const OVERFLOW_KEYWORDS = new Set(['visible', 'hidden', 'clip', 'scroll', 'auto', 'overlay']);
 
@@ -394,10 +391,7 @@ function isCollapsed(applied: Declarations, style: Map<string, string>, element:
 // A font size that hides text: zero in any unit, or below a pixel with a unit. A number without a
 // unit is read only in quirks mode, and a webmail shows the message in its own standards-mode page
 // A zero as CSS writes one (a digit after any dot), in a length unit it knows or as a percentage
-const isHidingFontSize = (value: string): boolean =>
-    /^(?:0+(?:\.0+)?|\.0+)(?:px|pt|pc|em|rem|ex|ch|cap|ic|lh|rlh|cm|mm|in|q|vh|vw|vmin|vmax|vb|vi|svh|svw|lvh|lvw|dvh|dvw|cqw|cqh|cqi|cqb|cqmin|cqmax|%)?$/.test(
-        value
-    ) || /^0?\.\d+(?:px|pt)$/.test(value);
+const isHidingFontSize = (value: string): boolean => ZERO_FONT_SIZE.test(value) || /^0?\.\d+(?:px|pt)$/.test(value);
 
 /**
  * The font size as it resolves: the longhand and the font shorthand in the order they apply. The
@@ -505,7 +499,7 @@ function hiding(declared: Declarations, element: HtmlElement, hiddenAttributeTru
         // the hidden attribute is a user agent rule, which an author display value overrides
         (hiddenAttribute && !style.has('display')) ||
         // a display:contents element draws no box, and its opacity hides nothing
-        (/^(?:0+(?:\.0+)?|\.0+)%?$/.test(value('opacity')) && value('display') !== 'contents')
+        (ZERO_OPACITY.test(value('opacity')) && value('display') !== 'contents')
     ) {
         return 'final';
     }
@@ -601,7 +595,7 @@ function sheetRules(css: string): SheetRule[] | null {
         }
         const char = css[i];
         if (char === ';' || char === '}') {
-            const statement = withoutNoise(css.substring(start, i), true).trim();
+            const statement = withoutComments(css.substring(start, i)).trim();
             // a sheet another one imports holds rules nothing here reads
             if (/^@import\b/i.test(statement)) {
                 return null;
@@ -622,7 +616,7 @@ function sheetRules(css: string): SheetRule[] | null {
             i++;
             continue;
         }
-        const prelude = withoutNoise(css.substring(start, i), true).trim();
+        const prelude = withoutComments(css.substring(start, i)).trim();
         const media = /^@media\s+(.+)$/i.exec(prelude);
         if (media && isUnconditionalQuery(media[1])) {
             // entered, so that its rules are read next
@@ -938,17 +932,14 @@ class TreeBuilder {
     }
 
     /** Parses HTML as the content of `context`, as a browser would read it there */
+    // The fragment is the one parse5 returns: a fragment it built for a template's content along
+    // the way is never taken for it. A section cut short by the nesting limit returns nothing
     fragment(context: HtmlElement, html: string): HtmlNode[] {
         let fragment: HtmlDocument | null = null;
         this.fragmentDepth = this.depths.get(context) ?? ROOT_DEPTH;
-        const treeAdapter = {
-            ...this.treeAdapter,
-            createDocumentFragment: (): HtmlDocument => {
-                fragment = this.treeAdapter.createDocumentFragment();
-                return fragment;
-            }
-        };
-        this.build(() => parseFragment<Htmlparser2TreeAdapterMap>(context, html, { treeAdapter, scriptingEnabled: false }));
+        this.build(() => {
+            fragment = parseFragment<Htmlparser2TreeAdapterMap>(context, html, { treeAdapter: this.treeAdapter, scriptingEnabled: false });
+        });
         return fragment ? [...(fragment as HtmlDocument).children] : [];
     }
 
@@ -984,6 +975,14 @@ const SCRIPTING_DEPENDENT = 'noscript';
 /** What gather() finds: the parse, less the document and the joined sheet text */
 type Gathered = Omit<ParsedDocument, 'document' | 'truncated' | 'css'>;
 
+// Adds nodes to a stack so they come off it in document order. A loop, not a spread: a spread of a
+// hundred thousand children overflows the call stack
+function pushReversed(stack: HtmlNode[], nodes: HtmlNode[]): void {
+    for (let i = nodes.length - 1; i >= 0; i--) {
+        stack.push(nodes[i]);
+    }
+}
+
 function gather(document: HtmlDocument, builder: TreeBuilder): Gathered {
     const found: Gathered = {
         elements: 0,
@@ -1000,7 +999,8 @@ function gather(document: HtmlDocument, builder: TreeBuilder): Gathered {
     const outlookOnly = new WeakSet<HtmlNode>();
     let revealed = false;
     let sections = 0;
-    const pending: HtmlNode[] = [...document.children].reverse();
+    const pending: HtmlNode[] = [];
+    pushReversed(pending, document.children);
     while (pending.length) {
         const node = pending.pop()!;
         if (node.parent && outlookOnly.has(node.parent)) {
@@ -1014,7 +1014,7 @@ function gather(document: HtmlDocument, builder: TreeBuilder): Gathered {
                 for (const child of placed) {
                     outlookOnly.add(child);
                 }
-                pending.push(...placed.reverse());
+                pushReversed(pending, placed);
             } else if (open && REVEALED_OPEN_REST.test(rest)) {
                 revealed = true;
             } else if (node.data.toLowerCase() === CONDITIONAL_CLOSE) {
@@ -1041,8 +1041,10 @@ function gather(document: HtmlDocument, builder: TreeBuilder): Gathered {
             found.stylePolicy = true;
         }
         if (node.name === 'template' && ('shadowrootmode' in attribs || 'shadowroot' in attribs)) {
-            // a declarative shadow root, whose own sheets outrank the document's "!important" ones
+            // a declarative shadow root, whose own "!important" rules outrank the document's and the
+            // style attribute of the element it is attached to
             found.unreadableStyle = true;
+            found.conditionalStyle.push(textContent(node));
         }
         if (!found.mixedCaseNames && (/[A-Z]/.test(attribs.class || '') || /[A-Z]/.test(attribs.id || ''))) {
             // a class or id a quirks-mode document matches whatever the case, a standards-mode one not
@@ -1068,14 +1070,16 @@ function gather(document: HtmlDocument, builder: TreeBuilder): Gathered {
         if (node.name === 'style') {
             gatherSheet(node, found, revealed || outlookOnly.has(node));
         }
-        if (node.name === 'select' && node.children.some(child => isText(child) && mentionsHiding(child.data))) {
+        const selectText = node.name === 'select' ? textContent(node) : '';
+        if (mentionsHiding(selectText)) {
             // a browser that parses select content anew (Chromium's customizable select) builds a
             // style element there, where the parser here keeps its text
             found.unreadableStyle = true;
+            found.conditionalStyle.push(selectText);
         }
         if (node.name !== 'template') {
             // a template's content is never rendered, its sheets included
-            pending.push(...[...node.children].reverse());
+            pushReversed(pending, node.children);
         }
     }
     return found;
@@ -1167,12 +1171,11 @@ function gatherSheet(sheet: HtmlElement, found: Gathered, someClients: boolean):
         }
         return;
     }
-    let ancestor = sheet.parent;
-    while (ancestor && isTag(ancestor)) {
+    for (let ancestor = sheet.parent; ancestor && isTag(ancestor); ancestor = ancestor.parent) {
         if (ancestor.name === SCRIPTING_DEPENDENT) {
             found.unreadableStyle = true;
+            break;
         }
-        ancestor = ancestor.parent;
     }
     // a titled sheet is applied only when its title is the preferred one, which other titles and a
     // Default-Style setting decide, so it counts as style some clients apply
@@ -1204,6 +1207,17 @@ function hasText(node: HtmlNode): boolean {
     return hasChildren(node) && node.children.some(hasText);
 }
 
+// A style attribute's declarations that the check reads. Mail repeats the same few style attributes
+// thousands of times, so each text is read once per message; nothing changes the arrays returned
+function readInline(style: string, cache: Map<string, Declarations>): Declarations {
+    let read = cache.get(style);
+    if (!read) {
+        read = declarations(style).filter(([property]) => HIDING_PROPERTIES.has(property));
+        cache.set(style, read);
+    }
+    return read;
+}
+
 /**
  * The declarations that apply to an element, in the order of the cascade, so the last one for a
  * property is the one that holds: the matching rules by specificity and then by their place in the
@@ -1213,7 +1227,7 @@ function hasText(node: HtmlNode): boolean {
  *
  * @param rules - In cascade order, as readStyle() returns them
  */
-function appliedDeclarations(element: HtmlElement, rules: HidingRule[], inlineTrusted: boolean): Declarations {
+function appliedDeclarations(element: HtmlElement, rules: HidingRule[], inlineTrusted: boolean, styleCache: Map<string, Declarations>): Declarations {
     const matched: Declarations = [];
     for (const rule of rules) {
         if (rule.test(element)) {
@@ -1221,7 +1235,7 @@ function appliedDeclarations(element: HtmlElement, rules: HidingRule[], inlineTr
         }
     }
     // only what the check reads, so an element styled for color and fonts alone has nothing to weigh
-    const inline = inlineTrusted && element.attribs.style ? declarations(element.attribs.style).filter(([property]) => HIDING_PROPERTIES.has(property)) : [];
+    const inline = inlineTrusted && element.attribs.style ? readInline(element.attribs.style, styleCache) : [];
     if (!matched.length && !inline.some(declaration => declaration[2])) {
         return inline;
     }
@@ -1253,6 +1267,7 @@ class Walk {
     private readonly appliedCache = new Map<HtmlElement, Declarations>();
     private readonly reachCache = new Map<HtmlElement, Reach>();
     private readonly verticalElements = new WeakSet<HtmlElement>();
+    private readonly styleCache = new Map<string, Declarations>();
 
     constructor(trust: StyleTrust) {
         this.trust = trust;
@@ -1268,7 +1283,7 @@ class Walk {
             }
             return cached;
         }
-        const applied = appliedDeclarations(element, this.trust.rules, this.trust.inline);
+        const applied = appliedDeclarations(element, this.trust.rules, this.trust.inline, this.styleCache);
         if (keep) {
             this.appliedCache.set(element, applied);
         }
@@ -1297,7 +1312,7 @@ class Walk {
                 ((element.name === 'font' || element.name === 'basefont') && 'size' in element.attribs) ||
                 'font-size' in element.attribs ||
                 'mathsize' in element.attribs ||
-                (element.namespace ?? 'http://www.w3.org/1999/xhtml') !== 'http://www.w3.org/1999/xhtml';
+                isForeign(element);
             this.reachCache.set(element, reach);
         }
         return reach;
@@ -1418,7 +1433,6 @@ const RAW_TEXT_NAMES = new Set(['textarea', 'xmp', 'plaintext']);
 // command or isindex is an ordinary element the converter would close at once
 const VOID_TO_PARSER_ONLY = 'bgsound';
 const VOID_TO_CONVERTER_ONLY = new Set(['command', 'isindex', 'image']);
-const HTML_NAMESPACE = 'http://www.w3.org/1999/xhtml';
 
 /**
  * Renames what the text converter's own parser would build otherwise than the tree here, so the
@@ -1452,14 +1466,14 @@ function neutralizeForConverter(root: HtmlDocument): void {
             node.name === 'caption' ||
             node.name === VOID_TO_PARSER_ONLY ||
             VOID_TO_CONVERTER_ONLY.has(node.name) ||
-            (node.namespace ?? HTML_NAMESPACE) !== HTML_NAMESPACE,
+            isForeign(node),
         root.children
     );
     for (const element of affected) {
         if (element.name === VOID_TO_PARSER_ONLY) {
             // a void element, which never shows text
             removeElement(element);
-        } else if ((element.namespace ?? HTML_NAMESPACE) !== HTML_NAMESPACE || VOID_TO_CONVERTER_ONLY.has(element.name)) {
+        } else if (isForeign(element) || VOID_TO_CONVERTER_ONLY.has(element.name)) {
             element.name = 'span';
         } else if (element.name === 'caption') {
             // the converter writes a table out from its cells and leaves a caption out; a reader

@@ -456,14 +456,13 @@ function keepKeys(obj: Record<string, unknown>, keys: string[]): void {
     }
 }
 
-// Drops everything DOCUMENTED does not list, at every level it describes
+// Drops everything DOCUMENTED does not list: the top-level keys and those of an object value. The
+// entries of a list were already filtered as the list was read (see normalizeResult())
 function keepDocumented(values: Record<string, any>): void {
     keepKeys(values, Object.keys(DOCUMENTED));
     for (const [key, keys] of Object.entries(DOCUMENTED)) {
-        if (keys && values[key] && typeof values[key] === 'object') {
-            for (const entry of ([] as Array<Record<string, unknown>>).concat(values[key])) {
-                keepKeys(entry, keys);
-            }
+        if (keys && values[key] && typeof values[key] === 'object' && !Array.isArray(values[key])) {
+            keepKeys(values[key], keys);
         }
     }
 }
@@ -574,6 +573,16 @@ function normalizeResult(values: Record<string, any>, documentedOnly: boolean): 
     return values;
 }
 
+// Removes a parameter, moving its value to the older name a backend may take instead unless that
+// one was refused too or is already set
+function dropParam(payload: Record<string, any>, name: string, dropped: Set<string>): void {
+    const fallback = PARAM_FALLBACKS[name];
+    if (fallback && name in payload && !dropped.has(fallback) && !(fallback in payload)) {
+        payload[fallback] = payload[name];
+    }
+    delete payload[name];
+}
+
 /**
  * Sends the chat request, dropping every optional parameter the backend refuses by name. The
  * time reported covers all attempts
@@ -582,11 +591,7 @@ async function requestChat(url: string, payload: Record<string, any>, requestOpt
     const cacheKey = `${url}|${payload.model}`;
     const dropped = unsupportedParams.get(cacheKey) || new Set<string>();
     for (const name of dropped) {
-        const fallback = PARAM_FALLBACKS[name];
-        if (fallback && name in payload && !dropped.has(fallback)) {
-            payload[fallback] = payload[name];
-        }
-        delete payload[name];
+        dropParam(payload, name, dropped);
     }
 
     const startTime = Date.now();
@@ -608,11 +613,7 @@ async function requestChat(url: string, payload: Record<string, any>, requestOpt
             // every retry removes a key, so the loop ends with the optional parameters. A fallback
             // name is one of them, so it is tried once at most
             for (const name of refused) {
-                const fallback = PARAM_FALLBACKS[name];
-                if (fallback && !dropped.has(fallback) && !(fallback in payload)) {
-                    payload[fallback] = payload[name];
-                }
-                delete payload[name];
+                dropParam(payload, name, dropped);
                 dropped.add(name);
             }
             unsupportedParams.set(cacheKey, dropped);

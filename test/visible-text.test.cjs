@@ -87,6 +87,18 @@ describe('visibleHtml', () => {
 
     // A style attribute was the only place hiding was looked for, so a class and a rule in the
     // head got the same text past the check and in front of the model
+    it('reads a node with a hundred thousand children without overflowing the stack', () => {
+        const text = htmlToText(visibleHtml('first' + '<br>'.repeat(200000) + 'last').html());
+        assert.ok(text.includes('first') && text.includes('last'));
+    });
+
+    it('never puts the content of a template in a section cut short by the nesting limit', () => {
+        const html = '<p>shown</p><!--[if mso]><template><p>template content</p></template>' + '<div>'.repeat(600) + 'deep<![endif]-->';
+        const text = htmlToText(visibleHtml(html).html());
+        assert.ok(text.includes('shown'));
+        assert.ok(!text.includes('template content'));
+    });
+
     it('drops what the style sheets of the message hide', () => {
         const result = visibleHtml(
             '<html><head><style>' +
@@ -523,6 +535,11 @@ describe('visibleHtml', () => {
             'all initial on a child': '<style>.a{visibility:hidden}.b{all:initial}</style><div class="a"><span class="b">VISIBLE6 child all</span></div>',
             'all revert': '<style>.a{visibility:hidden}.a{all:revert}</style><div class="a">VISIBLE4 revert</div>',
             'all over a collapsed box': '<style>.a{height:0;overflow:hidden}.b{all:unset}</style><div class="a b">VISIBLE3 all collapse</div>',
+            // found by the 3.0.6 simplify review
+            'an important rule in select text over a style attribute':
+                '<select><style>.x{display:block!important}</style></select><div class="x" style="display:none">VISIBLE1 select important</div>',
+            'a shadow root important rule over its host style attribute':
+                '<div style="display:none"><template shadowrootmode="open"><style>:host{display:block!important}</style><slot></slot></template>VISIBLE2 shadow host</div>',
             // reported by the sixteenth review
             'a no-break space in a class list': "<style>.a{display:none}</style><div class='x&nbsp;a'>VISIBLE2 nbsp class</div>",
             'an ideographic space in a ~= match': '<style>[class~=a]{display:none}</style><div class="x\u3000a">VISIBLE3</div>',
