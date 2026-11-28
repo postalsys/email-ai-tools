@@ -784,9 +784,10 @@ function unread(parsed: ParsedDocument): StyleTrust {
  */
 function readStyle(parsed: ParsedDocument): StyleTrust {
     if (parsed.stylePolicy) {
-        // with author style possibly blocked, no sheet and no style attribute is known to apply; the
-        // hidden attribute is the browser's own style, which a policy does not block
-        return { rules: [], inline: false, hiddenAttribute: true, undoable: false };
+        // whether a policy blocks author style depends on what it says and where it sits (one in the
+        // body is ignored), so no sheet and no style attribute is known to apply or not: nothing
+        // hides, the hidden attribute included, which an author display value would override
+        return { rules: [], inline: false, hiddenAttribute: false, undoable: false };
     }
     if (
         // the document was cut short, by the length or the nesting limit, so a sheet may follow unread
@@ -896,8 +897,11 @@ class TreeBuilder {
     private readonly treeAdapter: typeof adapter;
 
     constructor() {
+        // A parent with no depth recorded is one parse5 builds for a fragment parse of its own (a mock
+        // document and an html root), which sits where the section does: counted from 0, every
+        // section could nest its own MAX_NESTING levels, and sections nest inside sections
         const place = (parent: object, child: object): void => {
-            const depth = (this.depths.get(parent) ?? 0) + 1;
+            const depth = (this.depths.get(parent) ?? this.fragmentDepth) + 1;
             if (depth > MAX_NESTING + ROOT_DEPTH) {
                 throw new NestingLimit();
             }
