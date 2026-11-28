@@ -1,5 +1,23 @@
 # Changelog
 
+## [3.0.6](https://github.com/postalsys/email-ai-tools/compare/v3.0.5...v3.0.6) (2026-11-28)
+
+
+### Bug Fixes
+
+* build the summary's view of a message with the HTML parser browsers follow ([32396e8](https://github.com/postalsys/email-ai-tools/commit/32396e8071939f1b8ecdd30e137dd455c2ed7861))
+* close the seventeenth review's ways to leave visible text out of the summary ([22b302f](https://github.com/postalsys/email-ai-tools/commit/22b302f51a9c13364687bb6ae021af8efd3fedc8))
+* count a style value as hiding only when it plainly is one ([78e42cf](https://github.com/postalsys/email-ai-tools/commit/78e42cfcf9428cbb3d4ccbeaf5b0448b560a0bc0))
+* keep text a reader sees that 3.0.5 left out of the summary ([d6b5643](https://github.com/postalsys/email-ai-tools/commit/d6b56433e396484a939578aabf8054e83c871709))
+* keep text a reader sees that 3.0.5 left out of the summary ([986eef8](https://github.com/postalsys/email-ai-tools/commit/986eef837b297721e5cc98416a387e41eb6a5b79))
+* keep the text converter's tree the tree the summary's view was written from ([a8c57b1](https://github.com/postalsys/email-ai-tools/commit/a8c57b1b99a11f20688b1aef76c02b9d336bedd2))
+* read a message's style sheets as strictly as a browser does ([e5272a3](https://github.com/postalsys/email-ai-tools/commit/e5272a3f3271b5d8bc26d5bdcc8fa2bb7535a150))
+* read each style sheet on its own and match class names as browsers split them ([71ac479](https://github.com/postalsys/email-ai-tools/commit/71ac479f9a47737ee2c7bed6218f3d1bcdb154f4))
+* read the font and all shorthands, and never read "none 'x'" as none ([aeca543](https://github.com/postalsys/email-ai-tools/commit/aeca543465d9704149c17fc3c76e3b1c9cd60052))
+* write no element the text converter reads as raw text ([36a4646](https://github.com/postalsys/email-ai-tools/commit/36a4646a2715935bea2141028c0be6c3695eb492))
+* write SVG and MathML elements out as spans for the text converter ([866471e](https://github.com/postalsys/email-ai-tools/commit/866471eed525fc5f03c6d259b0498298ede12d5d))
+* write the summary's view of a message out with the parser's own serializer ([54066af](https://github.com/postalsys/email-ai-tools/commit/54066afcf9ab82efa0f93cdc6b72b093f5d9f35b))
+
 ## [3.0.5](https://github.com/postalsys/email-ai-tools/compare/v3.0.4...v3.0.5) (2026-11-28)
 
 
