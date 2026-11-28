@@ -69,8 +69,10 @@ which dependencies this library may use.
   serializer, never dom-serializer: that one escapes by element name, and a MathML
   `xmp` written raw let the converter read a comment over the rest of a message.
   Before writing out, elements the converter's parser reads as raw text by name
-  (textarea, xmp, plaintext) are renamed (`neutralizeRawText()`), so every `<` in
-  text reaches it escaped; a foreign textarea holding an xmp did the same otherwise.
+  (textarea, xmp, plaintext) become pre, every SVG/MathML element becomes a span, and
+  a caption moves out in front of its table (`neutralizeForConverter()`): the converter
+  goes by name, so a foreign textarea holding an xmp opened a comment over the rest of
+  a message and foreign td/tr closed the real cell around them.
 - `src/lib/signals.ts` - checks run in code before the model sees the email
   (executable attachments, link text naming another host than its target,
   lookalike domains, display name and reply address mismatches, verified

@@ -1072,16 +1072,39 @@ const RAW_TEXT_NAMES = new Set(['textarea', 'xmp', 'plaintext']);
 const HTML_NAMESPACE = 'http://www.w3.org/1999/xhtml';
 
 /**
- * Renames what the converter would read as raw text, so the document it parses is the one built
- * here: every "<" in text is then written out escaped and read back as text. The serializer writes
- * an HTML xmp or plaintext raw, and the converter's parser goes by name, so a MathML or SVG textarea
- * holding an HTML xmp let "</textarea><!--" in the xmp's text end the textarea there and open a
- * comment over the rest of the message. In HTML they become a pre, which shows text as written, as
- * they do; elsewhere a span
+ * Renames what the text converter's own parser would build otherwise than the tree here, so the
+ * document it reads is this one. That parser goes by element name, not namespace:
+ * - it reads textarea and xmp as raw text, so "</textarea><!--" in the text of an xmp inside a
+ *   MathML or SVG textarea ended the textarea there and opened a comment over the rest of the
+ *   message. In HTML they become a pre, which shows text as written as they do, so every "<" in
+ *   text reaches the converter escaped
+ * - it applies the HTML rules of which tag closes which to SVG and MathML elements too, so a
+ *   foreign td inside a foreign td closed the real table cell around them, and the converter left
+ *   out the rest of the cell. Every element outside HTML becomes a span, which no rule closes;
+ *   the serializer writes no self-closing tag and no CDATA, the only things the converter reads
+ *   otherwise inside foreign content
+ * - it writes a table out from its cells only, so a caption moves out in front of its table
  */
-function neutralizeRawText(root: HtmlDocument): void {
-    for (const element of findAll(node => RAW_TEXT_NAMES.has(node.name), root.children)) {
-        element.name = (element.namespace ?? HTML_NAMESPACE) === HTML_NAMESPACE ? 'pre' : 'span';
+function neutralizeForConverter(root: HtmlDocument): void {
+    const affected = findAll(
+        node => RAW_TEXT_NAMES.has(node.name) || node.name === 'caption' || (node.namespace ?? HTML_NAMESPACE) !== HTML_NAMESPACE,
+        root.children
+    );
+    for (const element of affected) {
+        if ((element.namespace ?? HTML_NAMESPACE) !== HTML_NAMESPACE) {
+            element.name = 'span';
+        } else if (element.name === 'caption') {
+            // the converter writes a table out from its cells and leaves a caption out; a reader
+            // sees it above the table, where it goes as a block
+            element.name = 'div';
+            const table = element.parent;
+            if (table && isTag(table)) {
+                removeElement(element);
+                prepend(table, element);
+            }
+        } else {
+            element.name = 'pre';
+        }
     }
 }
 
@@ -1096,7 +1119,7 @@ function visibleHtml(html: string): VisibleHtml {
     // the rules are read before the style elements go with everything else that is not rendered
     const walk = new Walk(readStyle(parsed));
     stripHidden(document, walk);
-    neutralizeRawText(document);
+    neutralizeForConverter(document);
     // the parser builds a head and a body around any message, and moves what a browser shows out of
     // the head; the converter reads the body. Written out by the parser's own serializer, which
     // escapes text by namespace: a serializer that goes by name writes the text of a MathML or SVG

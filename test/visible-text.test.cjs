@@ -442,6 +442,16 @@ describe('visibleHtml', () => {
                 '<p>VISIBLE</p><math><textarea><mtext><b></textarea></b><xmp></textarea><!--</xmp></mtext></textarea></math><p>VISIBLE2 after</p>',
             'an xmp in an SVG textarea':
                 '<!DOCTYPE html><p>VISIBLE1 Hello</p><svg width="1" height="1"><textarea><foreignObject><!--</textarea>--><xmp></textarea><!--</xmp></foreignObject></textarea></svg><p>VISIBLE2 Please wire</p>',
+            // reported by the eleventh review: foreign table parts closed the real cell around them in
+            // the converter's parser
+            'svg td td in a cell':
+                '<!DOCTYPE html><table width="100%"><tr><td><svg width="0" height="0"><td><td></svg><h1>VISIBLE1 Invoice</h1><p>VISIBLE2 Please wire</p><div>VISIBLE3 Reply</div></td></tr></table>',
+            'math td td in a cell': '<table><tr><td><math><td><td>X</math>VISIBLE1 Please wire</td></tr></table>',
+            'math tr tr in a cell': '<table><tr><td><math><tr><tr></math>VISIBLE3 Please wire</td></tr></table>',
+            'math th th in a cell': '<table><tr><td><math><th><th></math>VISIBLE7 Please wire</td></tr></table>',
+            'svg tbody tbody in a cell':
+                '<table><tr><td>VISIBLE4 first</td><td><svg width="0" height="0"><tbody><tbody></svg><p>VISIBLE5 Please wire</p></td></tr><tr><td>VISIBLE6 next</td></tr></table>',
+            'a table caption': '<table><caption>VISIBLE1 caption</caption><tr><td>VISIBLE2 cell</td></tr></table>',
             'a section inside noembed': '<noembed><!--[if mso]></noembed>VISIBLE<![endif]--></noembed>',
             'a paragraph quirks mode keeps open':
                 '<style>.t{display:none} .p > .t{display:block}</style><div><p class="p">a<table class="t"><tr><td>VISIBLE</td></tr></table></div>'
