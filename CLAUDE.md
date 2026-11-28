@@ -46,10 +46,18 @@ which dependencies this library may use.
   from HTML and invisible characters from text, so the model reads what the
   recipient sees. Hiding is read from `style` attributes and from the message's
   own style sheets, weighed as the cascade does (specificity, sheet order, the style
-  attribute, then `!important`); weighing them in sheet order alone let a sender hide
-  text every reader sees. `css-what` parses each selector once for the allow check,
-  the cost estimate, the specificity and `css-select`; no pseudo-classes or sibling
-  combinators; matched lazily under a work budget. The parser stops at `MAX_NESTING`
+  attribute, then `!important`). The rule that matters most: removing text a reader
+  sees is worse than keeping text they do not, so when any rule that could show an
+  element again cannot be read (pseudo-class, sibling combinator, conditional or
+  unknown at-rule, `@import`, linked sheet, conditional comment, escaped name, the
+  rule cap or the work budget), the sheets count for nothing and only `style`
+  attributes do. Never "skip just that rule": two security reviews found lures
+  removed that way. Parser differentials count the same way (SVG/MathML, raw-text
+  containers, comments a browser ends at `--!>` or a CDATA `>`). Conditional comments
+  are read by a comment scanner that ends comments as a browser does; the old marker
+  regex left a bare `<!--` after every downlevel-revealed section and dropped the rest
+  of the message. Check a change here against Chromium with JavaScript off. Inherited hiding (visibility, font size, text indent) keeps an
+  element when something inside it sets the property again. The parser stops at `MAX_NESTING`
   (500) levels, which bounds its quadratic stack and every recursive walk.
 - `src/lib/signals.ts` - checks run in code before the model sees the email
   (executable attachments, link text naming another host than its target,

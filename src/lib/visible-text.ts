@@ -34,6 +34,11 @@ export interface VisibleHtml {
 // as it looks to the person it was sent to. The links are collected before anything is removed,
 // because the checks run on them must see every link the message carries, hidden or not
 
+// Elements a browser reads as raw text, or as markup depending on whether scripts run, where the
+// parser here builds elements: a style element inside one is text to a mail client and a sheet
+// here, or the other way round. A sheet in one makes the sheets unreadable (see gatherStyle())
+const RAW_TEXT_IN_BROWSER = new Set(['noframes', 'noembed', 'iframe', 'plaintext', 'noscript', 'xmp', 'textarea', 'title']);
+
 // Elements whose content is never rendered as text
 const HIDDEN_TAGS = new Set(['script', 'style', 'template', 'title', 'iframe', 'object', 'embed']);
 
@@ -60,20 +65,22 @@ const MAX_NESTING = 500;
 // The work the hiding rules may cost, as tests of a selector against an element, a descendant
 // combinator counting once for every level it may have to climb. Ten million such tests take about
 // half a second; ordinary mail, a few thousand elements and a few dozen rules, stays far below it.
-// A rule past the budget is not applied, and its text stays in front of the model as it did before
+// Past the budget no rule is applied, and the text stays in front of the model as it did before
 // style sheets were read at all
 const RULE_WORK_BUDGET = 10_000_000;
 
 // A media query is honored only when it holds for every reader: no narrower than the smallest
-// phone, no wider than any screen. A rule that hides text for some readers only is left alone,
-// because dropping what part of the audience sees would hide it from the model as well
+// phone, no wider than any screen. A sheet or a block for some readers only is not read, and when it
+// sets anything the hiding check reads, no sheet is trusted (see sheetRules())
 const ALWAYS_MIN_WIDTH = 320;
 const ALWAYS_MAX_WIDTH = 4000;
 
-// Outlook for Windows shows what a conditional comment wraps; the markers go, the content stays.
-// The condition is bounded: an opening marker that never closes used to be scanned to the end
-// of the document, once for every marker, which is quadratic
-const CONDITIONAL_COMMENT = /<!--\[if [^\]]{0,200}\]>|<!\[endif\]-->/gi;
+// The start of an Outlook conditional comment's text, "[if mso]>" and the like. The condition is
+// bounded, so a comment that only starts like one is not scanned for its end
+const CONDITIONAL_OPEN = /^\[if [^\]]{0,200}\]>/i;
+// What is left of a downlevel-revealed opener, "<!--[if !mso]><!-->" or "<!--[if !mso]><!-- -->"
+const REVEALED_OPEN_REST = /^<!(?:--\s*)?$/;
+const CONDITIONAL_CLOSE = '<![endif]';
 
 // Characters that take no space on screen: zero-width joiners and spaces, soft hyphens, the
 // bidirectional controls and the word joiner. Removing them changes nothing the reader sees and
@@ -137,48 +144,144 @@ function declarations(input: string): Declarations {
 
 // The properties the hiding check reads. A style sheet rule that sets none of them cannot hide an
 // element or show one again, so it is not matched at all
-const HIDING_PROPERTIES = new Set(['display', 'visibility', 'opacity', 'font-size', 'text-indent', 'height', 'max-height', 'overflow', 'overflow-y']);
+// Vertical padding, which a box of no height still shows (see isCollapsed())
+const PADDING_PROPERTIES = ['padding', 'padding-top', 'padding-bottom', 'padding-block', 'padding-block-start', 'padding-block-end'];
+const HIDING_PROPERTIES = new Set([
+    'display',
+    'visibility',
+    'opacity',
+    'font-size',
+    'text-indent',
+    'height',
+    'max-height',
+    'min-height',
+    'overflow',
+    'overflow-y',
+    ...PADDING_PROPERTIES
+]);
+
+// The same properties found in raw style text, for style that is not read rule by rule
+const HIDING_IN_TEXT = new RegExp(`(?:^|[{;\\s"'])(?:${[...HIDING_PROPERTIES].join('|')})\\s*:`, 'i');
+
+// Whether style text nothing here reads rule by rule sets what the hiding check reads. A backslash
+// counts too: CSS allows escapes in a property name, which no check here decodes
+const mentionsHiding = (text: string): boolean => text.includes('\\') || HIDING_IN_TEXT.test(text);
+
+// The hiding properties an element inside can set again: they are inherited, so text inside an
+// element that is hidden by one of them shows when something inside it sets the property itself
+const INHERITED_HIDING = new Set(['visibility', 'font-size', 'text-indent']);
+
+// Elements a height of zero does not collapse: inline elements ignore height, and a table and its
+// rows and cells grow to fit what they hold
+const UNCOLLAPSIBLE_TAGS = new Set([
+    'a',
+    'abbr',
+    'b',
+    'bdi',
+    'bdo',
+    'big',
+    'cite',
+    'code',
+    'dfn',
+    'em',
+    'font',
+    'i',
+    'kbd',
+    'label',
+    'mark',
+    'q',
+    's',
+    'samp',
+    'small',
+    'span',
+    'strike',
+    'strong',
+    'sub',
+    'sup',
+    'time',
+    'tt',
+    'u',
+    'var',
+    'table',
+    'thead',
+    'tbody',
+    'tfoot',
+    'tr',
+    'td',
+    'th',
+    'caption'
+]);
+const BLOCK_DISPLAYS = new Set(['block', 'inline-block', 'flex', 'inline-flex', 'grid', 'inline-grid', 'list-item', 'flow-root']);
 
 const isClipped = (value: string | undefined): boolean => value === 'hidden' || value === 'clip';
 
+// A length of zero that holds whatever the box sits in. A percentage is resolved against the parent
+// and becomes auto when the parent's height is, which is the usual case
+const isAbsoluteZero = (value: string | undefined): boolean => /^0(?:\.0*)?(?:px|pt|pc|em|rem|ex|ch|cm|mm|in|q|vh|vw|vmin|vmax)?$/.test(value || '');
+
 /**
- * Whether an element is hidden by what applies to it, the last value for a property winning (see
- * appliedDeclarations() for the order). Only what reliably hides text for every reader counts: a
- * box of zero size hides nothing unless its overflow is clipped as well, and negative positions
- * depend on other properties, so those are left alone rather than dropping text the reader sees
- *
- * @param applied - The declarations in the order they apply
- * @param hiddenAttribute - Whether the element carries the hidden attribute
+ * Whether a box of no height clips everything in it: the preheader trick. Only where it holds for
+ * every reader, so a block-level box, an absolute zero, nothing that sets a minimum height again, no
+ * vertical padding (overflow clips at the padding edge, so text shows in the padding) and a clipped
+ * overflow
  */
-function isHidden(applied: Declarations, hiddenAttribute: boolean): boolean {
+function isCollapsed(style: Map<string, string>, element: HtmlElement): boolean {
+    const display = style.get('display');
+    const blockLevel = display ? BLOCK_DISPLAYS.has(display) : !UNCOLLAPSIBLE_TAGS.has(element.name);
+    if (!blockLevel || !(isAbsoluteZero(style.get('height')) || isAbsoluteZero(style.get('max-height')))) {
+        return false;
+    }
+    if (style.has('min-height') && !isAbsoluteZero(style.get('min-height'))) {
+        return false;
+    }
+    for (const property of PADDING_PROPERTIES) {
+        if (style.has(property) && !style.get(property)!.split(/\s+/).every(isAbsoluteZero)) {
+            return false;
+        }
+    }
+    return isClipped(style.get('overflow')) || isClipped(style.get('overflow-y'));
+}
+
+/**
+ * How an element is hidden by what applies to it, the last value for a property winning (see
+ * appliedDeclarations() for the order). "final" when nothing inside it can show text again: no
+ * display, the hidden attribute, an opacity a child's own can only lower further, a collapsed box.
+ * "inherited" when it is hidden by visibility, a font size below a pixel or a far negative text
+ * indent, which an element inside can set again. Only what reliably hides text for every reader
+ * counts: negative positions and colors depend on other properties, so they are left alone rather
+ * than dropping text the reader sees
+ */
+function hiding(applied: Declarations, element: HtmlElement): '' | 'final' | 'inherited' {
+    const hiddenAttribute = 'hidden' in element.attribs;
     if (!applied.length) {
         // most elements: no rule matched and no style attribute
-        return hiddenAttribute;
+        return hiddenAttribute ? 'final' : '';
     }
     const style = new Map(applied.map(([property, value]) => [property, value]));
     const value = (property: string): string => style.get(property) || '';
     const number = (property: string): number => parseFloat(value(property));
 
-    // the hidden attribute is a user agent rule, which an author display value overrides
-    if (value('display') === 'none' || (hiddenAttribute && !style.has('display'))) {
-        return true;
-    }
-    if (value('visibility') === 'hidden' || value('visibility') === 'collapse') {
-        return true;
-    }
-    if (number('opacity') < 0.1) {
-        return true;
+    if (
+        value('display') === 'none' ||
+        // the hidden attribute is a user agent rule, which an author display value overrides
+        (hiddenAttribute && !style.has('display')) ||
+        number('opacity') < 0.1 ||
+        isCollapsed(style, element)
+    ) {
+        return 'final';
     }
     // zero in any unit, or below one pixel
     const fontSize = number('font-size');
-    if (fontSize === 0 || (fontSize < 1 && /^[\d.]+(?:px|pt)?$/.test(value('font-size')))) {
-        return true;
+    if (
+        value('visibility') === 'hidden' ||
+        value('visibility') === 'collapse' ||
+        fontSize === 0 ||
+        (fontSize < 1 && /^[\d.]+(?:px|pt)?$/.test(value('font-size'))) ||
+        number('text-indent') <= -1000
+    ) {
+        return 'inherited';
     }
-    if (number('text-indent') <= -1000) {
-        return true;
-    }
-    // the preheader trick: a box of no height that clips what is in it
-    return (number('height') === 0 || number('max-height') === 0) && (isClipped(style.get('overflow')) || isClipped(style.get('overflow-y')));
+    return '';
 }
 
 // Whether one condition of a media query holds for every reader
@@ -197,14 +300,10 @@ function alwaysTrueCondition(condition: string): boolean {
     return match[1] === 'min' ? width <= ALWAYS_MIN_WIDTH : width >= ALWAYS_MAX_WIDTH;
 }
 
-// "@media screen", "@media all and (min-width: 0)" and the like: a block whose rules apply
-// whoever reads the message. Any other at-rule is conditional, or not a block of rules at all
-function isUnconditionalMedia(prelude: string): boolean {
-    const match = /^@media\s+(.+)$/i.exec(prelude);
-    if (!match) {
-        return false;
-    }
-    return match[1]
+// A media query list that holds whoever reads the message: "screen", "all and (min-width: 0)" and
+// the like
+function isUnconditionalQuery(queries: string): boolean {
+    return queries
         .toLowerCase()
         .split(',')
         .some(query =>
@@ -242,15 +341,23 @@ interface SheetRule {
 }
 
 /**
- * Reads a style sheet for the rules that set what the hiding check reads, in one pass. The rules of
- * an unconditional media block count as the sheet's own; every other at-rule is skipped whole
+ * What the style sheets say about hiding, or null when they cannot be read faithfully. Every rule a
+ * mail client would apply has to be read for a rule that hides to be trusted: a rule left unread
+ * may be the one that shows the element again, and then text every reader sees would be taken from
+ * the model. So when any rule that sets something the check reads is left unread (inside a
+ * conditional or unknown at-rule, behind an @import, past the rule cap, with an escaped property
+ * name) the sheets count for nothing and only the style attributes do, as before sheets were read
  *
  * @returns The rules in sheet order, each with only the declarations the check reads
  */
-function sheetRules(css: string): SheetRule[] {
+function sheetRules(css: string): SheetRule[] | null {
+    if (css.includes('\\')) {
+        // an escape in a property name or a selector is one no check here decodes
+        return null;
+    }
     const rules: SheetRule[] = [];
     let start = 0;
-    for (let i = 0; i < css.length && rules.length < MAX_HIDING_RULES;) {
+    for (let i = 0; i < css.length;) {
         const end = skipNoise(css, i);
         if (end !== i) {
             i = end;
@@ -258,7 +365,11 @@ function sheetRules(css: string): SheetRule[] {
         }
         const char = css[i];
         if (char === ';' || char === '}') {
-            // the end of a statement such as @import, or of a media block that was entered
+            // the end of a statement, or of a media block that was entered. A sheet another one
+            // imports holds rules nothing here reads
+            if (/^\s*@import\b/i.test(css.substring(start, i))) {
+                return null;
+            }
             start = ++i;
             continue;
         }
@@ -267,31 +378,46 @@ function sheetRules(css: string): SheetRule[] {
             continue;
         }
         const prelude = withoutNoise(css.substring(start, i), true).trim();
-        if (prelude.startsWith('@')) {
-            // entered, so that its rules are read next, or left out with everything in it
-            i = start = isUnconditionalMedia(prelude) ? i + 1 : blockEnd(css, i) + 1;
+        const media = /^@media\s+(.+)$/i.exec(prelude);
+        if (media && isUnconditionalQuery(media[1])) {
+            // entered, so that its rules are read next
+            i = start = i + 1;
             continue;
         }
         const close = blockEnd(css, i);
-        const found = declarations(css.substring(i + 1, close)).filter(([property]) => HIDING_PROPERTIES.has(property));
+        const block = css.substring(i + 1, close);
+        i = start = close + 1;
+        if (prelude.startsWith('@')) {
+            // any other at-rule is not read, so it must not set what the check reads
+            if (mentionsHiding(block)) {
+                return null;
+            }
+            continue;
+        }
+        const found = declarations(block).filter(([property]) => HIDING_PROPERTIES.has(property));
         if (prelude && found.length) {
+            if (rules.length >= MAX_HIDING_RULES) {
+                return null;
+            }
             rules.push({ selector: prelude, declarations: found });
         }
-        i = start = close + 1;
     }
     return rules;
 }
 
-// The selector tokens a rule may use. A pseudo-class or a pseudo-element leaves the rule out whole: a
-// pseudo-element hides no text of the element itself, the structural pseudo-classes (:nth-child()
-// and the like) are matched by counting siblings, which is quadratic in a long list of them, and
-// :has() recurses as deep as the document goes. The sibling combinators scan the siblings before an
-// element for every element tested, so they are left out for the same reason
+// The selector tokens a rule may use. A pseudo-class or a pseudo-element is left out: the structural
+// pseudo-classes (:nth-child() and the like) are matched by counting siblings, which is quadratic in
+// a long list of them, and :has() recurses as deep as the document goes. The sibling combinators
+// scan the siblings before an element for every element tested, so they are left out too
 const MATCHABLE_TOKENS = new Set(['tag', 'universal', 'attribute', 'descendant', 'child']);
 
+const isRoot = (token: Selector | undefined): boolean => !!token && token.type === 'tag' && (token.name === 'html' || token.name === 'body');
+
 /**
- * The selector as the matcher reads it, or null for one the hiding rules do not use: the same parse
- * decides what is allowed, what it costs and what is compiled, so the three cannot disagree
+ * The selector as the matcher reads it, or null for one it cannot match as a mail client does: the
+ * same parse decides what is allowed, what it costs and what is compiled, so the three cannot
+ * disagree. "html > ..." and "body > ..." are refused too: the parser builds neither around a
+ * fragment, so what is a child of the root there cannot be told
  */
 function matchableSelector(selector: string): Selector[][] | null {
     if (selector.length > MAX_SELECTOR_LENGTH) {
@@ -301,10 +427,11 @@ function matchableSelector(selector: string): Selector[][] | null {
     try {
         parsed = parseSelector(selector);
     } catch {
-        // a selector the engine does not know
         return null;
     }
-    return parsed.every(part => part.every(token => MATCHABLE_TOKENS.has(token.type))) ? parsed : null;
+    const matchable = (part: Selector[]): boolean =>
+        part.every(token => MATCHABLE_TOKENS.has(token.type)) && !part.some((token, i) => isRoot(token) && part[i + 1]?.type === 'child');
+    return parsed.every(matchable) ? parsed : null;
 }
 
 /**
@@ -336,19 +463,14 @@ function specificity(part: Selector[]): number {
 }
 
 /**
- * A part without a leading "html" or "body". A browser builds both around any fragment, the parser
- * builds only what the message wrote, so "body p" would match nothing in a message without a body
- * element where a mail client matches every paragraph. Leaving one out would let a rule that shows
- * text again fail to match while a plainer one that hides it does
+ * A part without a leading "html" or "body" before a descendant combinator. A browser builds both
+ * around any fragment, the parser builds only what the message wrote, so "body p" would match
+ * nothing in a message without a body element where a mail client matches every paragraph. Before
+ * a descendant combinator the two match the same elements anywhere in the document
  */
 function withoutImpliedRoot(part: Selector[]): Selector[] {
     let start = 0;
-    while (
-        start + 2 < part.length &&
-        part[start].type === 'tag' &&
-        ['html', 'body'].includes((part[start] as { name: string }).name) &&
-        ['descendant', 'child'].includes(part[start + 1].type)
-    ) {
+    while (start + 2 < part.length && isRoot(part[start]) && part[start + 1].type === 'descendant') {
         start += 2;
     }
     return start ? part.slice(start) : part;
@@ -365,31 +487,52 @@ interface HidingRule {
 
 /**
  * Compiles the rules of the message's own style sheets that the hiding check reads, one entry for
- * each part of a selector list since each part has a specificity of its own, for as long as the
- * estimated cost of matching them stays within RULE_WORK_BUDGET. A rule is taken whole or not at
- * all: half of a list would leave out the part that shows an element again
+ * each part of a selector list since each part has a specificity of its own, in the order the
+ * cascade weighs them. This is the one place that decides whether the sheets can be trusted, and
+ * they are not, so no rule is returned at all, whenever a rule a mail client would apply is left
+ * unread: leaving out one rule could leave out the one that shows text again, and then text every
+ * reader sees would be taken from the model. Each early return below is one way that happens
  */
 function hidingRules(parsed: ParsedDocument): HidingRule[] {
-    const css = parsed.sheets.map(sheet => textContent(sheet)).join('\n');
+    // the document was cut short, by the length or the nesting limit, so a sheet may follow unread
+    if (parsed.truncated) {
+        return [];
+    }
+    // a linked sheet, or an escaped property name in a style attribute
+    if (parsed.unreadableStyle) {
+        return [];
+    }
+    // a sheet one client applies and another does not: in a conditional comment, or for some media
+    if (parsed.conditionalStyle.some(mentionsHiding)) {
+        return [];
+    }
+    // more style than is read
+    if (parsed.css.length > MAX_STYLE_LENGTH) {
+        return [];
+    }
+    // an at-rule, an @import, an escape or more rules than are read (see sheetRules())
+    const read = sheetRules(parsed.css);
+    if (!read) {
+        return [];
+    }
     const rules: HidingRule[] = [];
     let work = 0;
-    sheetRules(css).forEach(({ selector, declarations }, order) => {
+    for (const [order, { selector, declarations }] of read.entries()) {
+        // a selector that cannot be matched as a mail client matches it
         const matchable = matchableSelector(selector);
         if (!matchable) {
-            return;
+            return [];
         }
-        const cost = parsed.elements * matchable.reduce((sum, part) => sum + selectorCost(part, parsed.maxDepth), 0);
-        if (work + cost > RULE_WORK_BUDGET) {
-            return;
+        // or more work than matching is allowed
+        work += parsed.elements * matchable.reduce((sum, part) => sum + selectorCost(part, parsed.maxDepth), 0);
+        if (work > RULE_WORK_BUDGET) {
+            return [];
         }
-        work += cost;
         for (const part of matchable) {
             // weighed as written, matched without the root the parser did not build
-            const matched = withoutImpliedRoot(part);
-            rules.push({ test: compile([matched]), declarations, specificity: specificity(part), order });
+            rules.push({ test: compile([withoutImpliedRoot(part)]), declarations, specificity: specificity(part), order });
         }
-    });
-    // the order the cascade weighs them in, so the walk applies them as it finds them
+    }
     return rules.sort((a, b) => a.specificity - b.specificity || a.order - b.order);
 }
 
@@ -400,21 +543,32 @@ interface ParsedDocument {
     elements: number;
     /** How deep the deepest of them sits */
     maxDepth: number;
-    /** The style elements, the first MAX_STYLE_LENGTH characters of them */
-    sheets: HtmlElement[];
+    /** The text of the style elements every mail client applies, joined */
+    css: string;
+    /** The text of the style that only some clients apply: in a conditional comment, or for some media */
+    conditionalStyle: string[];
+    /** Whether something applies style that cannot be read here (see NestingLimitHandler) */
+    unreadableStyle: boolean;
+    /** Whether the document was cut short before the parser reached its end */
+    truncated: boolean;
 }
 
 // Builds the document as the parser reads it and stops reading once an element opens deeper than
 // MAX_NESTING: the parser stack, and with it the cost of every element that follows, stays bounded.
 // What was read until then is kept, the rest is left out the way text past the length limit is.
 // The count follows the parser's own events, which close the elements it closes on its own too. The
-// handler also counts what the hiding rules need to know, so that takes no walk of its own
+// handler also gathers what the hiding rules need to know, so that takes no walk of its own
 class NestingLimitHandler extends DomHandler {
     elements = 0;
     maxDepth = 0;
     sheets: HtmlElement[] = [];
+    /** The style elements for some readers only (a media attribute that does not hold for all) */
+    conditionalSheets: HtmlElement[] = [];
+    /** Something applies styles that cannot be read here */
+    unreadableStyle = false;
+    /** The parser stopped before the end of the document */
+    stopped = false;
     private reader!: Parser;
-    private depth = 0;
 
     override onparserinit(parser: Parser): void {
         super.onparserinit(parser);
@@ -423,37 +577,181 @@ class NestingLimitHandler extends DomHandler {
 
     override onopentag(name: string, attribs: Record<string, string>): void {
         super.onopentag(name, attribs);
+        // the stack starts with the document itself
+        const depth = this.tagStack.length - 1;
         this.elements++;
-        this.maxDepth = Math.max(this.maxDepth, ++this.depth);
-        if (name === 'style') {
-            this.sheets.push(this.tagStack[this.tagStack.length - 1] as HtmlElement);
-        }
-        if (this.depth > MAX_NESTING) {
+        this.maxDepth = Math.max(this.maxDepth, depth);
+        this.gatherStyle(name, attribs);
+        if (depth > MAX_NESTING) {
+            this.stopped = true;
             this.reader.pause();
         }
     }
 
-    override onclosetag(): void {
-        this.depth--;
-        super.onclosetag();
+    // A browser ends a comment at "--!>" and a CDATA section, which HTML has not, at the first ">",
+    // where the parser here reads on to "-->" and "]]>": a style element between the two ends is a
+    // sheet to a mail client and comment text here
+    override oncomment(data: string): void {
+        super.oncomment(data);
+        if (data.includes('--!>') || (data.startsWith('[CDATA[') && data.includes('>'))) {
+            this.unreadableStyle = true;
+        }
+    }
+
+    private gatherStyle(name: string, attribs: Record<string, string>): void {
+        // an escaped property name in a style attribute is one no check here decodes
+        if (attribs.style && attribs.style.includes('\\')) {
+            this.unreadableStyle = true;
+        }
+        if (name === 'link' && /\bstylesheet\b/i.test(attribs.rel || '')) {
+            // a sheet loaded from elsewhere holds rules nothing here reads
+            this.unreadableStyle = true;
+        }
+        if (name === 'plaintext') {
+            // a browser reads everything after it as text, sheets included
+            this.unreadableStyle = true;
+        }
+        if (name === 'svg' || name === 'math') {
+            // a browser parses foreign content by other rules than the parser here: a style element
+            // in MathML is no sheet, one in SVG decodes entities and comments, and title or script
+            // in SVG hold markup rather than text
+            this.unreadableStyle = true;
+        }
+        if (name !== 'style' || (attribs.type && attribs.type.trim().toLowerCase() !== 'text/css')) {
+            // a browser applies no sheet of another type
+            return;
+        }
+        const sheet = this.tagStack[this.tagStack.length - 1] as HtmlElement;
+        const ancestors = this.tagStack.slice(1, -1) as HtmlElement[];
+        if (ancestors.some(element => element.name === 'template')) {
+            // never rendered, so never applied
+            return;
+        }
+        if (ancestors.some(element => RAW_TEXT_IN_BROWSER.has(element.name))) {
+            this.unreadableStyle = true;
+            return;
+        }
+        if (attribs.media && !isUnconditionalQuery(attribs.media)) {
+            // applied to some readers only, which counts once its text is known (hidingRules())
+            this.conditionalSheets.push(sheet);
+            return;
+        }
+        this.sheets.push(sheet);
     }
 }
 
-function parseDocument(html: string): ParsedDocument {
-    const handler = new NestingLimitHandler();
-    new Parser(handler).end(html);
+/**
+ * Where each comment ends, found the way a browser finds it: at the first "-->" or "--!>", with
+ * "<!-->" and "<!--->" empty comments and one that never ends running to the end. The two endings
+ * are searched for once each and reused while they lie ahead, so the scan stays linear however many
+ * comments there are
+ */
+class CommentScanner {
+    private readonly html: string;
+    // where each ending was last found: undefined before the first search, -1 when there is none left
+    private dash: number | undefined;
+    private bang: number | undefined;
 
-    // only as many sheets as fit the style budget, the last one cut
-    const sheets: HtmlElement[] = [];
-    let length = 0;
-    for (const sheet of handler.sheets) {
-        if (length >= MAX_STYLE_LENGTH) {
-            break;
-        }
-        length += textContent(sheet).length;
-        sheets.push(sheet);
+    constructor(html: string) {
+        this.html = html;
     }
-    return { document: handler.root, elements: handler.elements, maxDepth: handler.maxDepth, sheets };
+
+    private next(token: string, cached: number | undefined, from: number): number {
+        return cached !== undefined && (cached < 0 || cached >= from) ? cached : this.html.indexOf(token, from);
+    }
+
+    /** The comment opening at `start` ("<!--"): where its text starts and ends, and where it ends */
+    comment(start: number): { dataStart: number; dataEnd: number; end: number } {
+        const dataStart = start + 4;
+        for (const empty of ['>', '->']) {
+            if (this.html.startsWith(empty, dataStart)) {
+                return { dataStart, dataEnd: dataStart, end: dataStart + empty.length };
+            }
+        }
+        const dash = (this.dash = this.next('-->', this.dash, dataStart));
+        const bang = (this.bang = this.next('--!>', this.bang, dataStart));
+        if (bang >= 0 && (dash < 0 || bang < dash)) {
+            return { dataStart, dataEnd: bang, end: bang + 4 };
+        }
+        if (dash >= 0) {
+            return { dataStart, dataEnd: dash, end: dash + 3 };
+        }
+        return { dataStart, dataEnd: this.html.length, end: this.html.length };
+    }
+}
+
+/**
+ * Reads Outlook's conditional comments as the clients that show the message do, and collects the
+ * parts only some of them apply:
+ * - "<!--[if mso]>...<![endif]-->" is one comment to every client but Outlook for Windows, which
+ *   shows what it wraps. That content is kept, as it always was, so Outlook-only text is read too
+ * - "<!--[if !mso]><!-->...<!--<![endif]-->" is two comments around content every client but
+ *   Outlook shows. The two comments stay comments and the content stays where it is
+ * - every other comment is left for the parser, ended where a browser ends it
+ * Removing the markers piece by piece used to leave a bare "<!--" behind the revealed closer, which
+ * the parser read as a comment running over the rest of the message: the pattern email builders
+ * write in every message, and all of it past the first such section was left out
+ *
+ * @returns The HTML, and the text of each conditional section that holds a style element: Outlook
+ *     applies such a sheet and the other clients do not, or the other way round
+ */
+function stripConditionalComments(html: string): { html: string; styled: string[] } {
+    const scanner = new CommentScanner(html);
+    const styled: string[] = [];
+    const collect = (section: string): void => {
+        if (/<style[\s>]/i.test(section)) {
+            styled.push(section);
+        }
+    };
+    let output = '';
+    let from = 0;
+    let revealed = -1;
+    for (let start = html.indexOf('<!--'); start >= 0; start = html.indexOf('<!--', from)) {
+        const { dataStart, dataEnd, end } = scanner.comment(start);
+        const data = html.substring(dataStart, dataEnd);
+        const open = CONDITIONAL_OPEN.exec(data);
+        const rest = open ? data.substring(open[0].length) : '';
+        if (open && rest.toLowerCase().endsWith(CONDITIONAL_CLOSE)) {
+            // Outlook-only content, kept without its markers
+            const content = rest.substring(0, rest.length - CONDITIONAL_CLOSE.length);
+            collect(content);
+            output += html.substring(from, start) + content;
+        } else {
+            if (open && REVEALED_OPEN_REST.test(rest)) {
+                revealed = end;
+            } else if (data.toLowerCase() === CONDITIONAL_CLOSE && revealed >= 0) {
+                collect(html.substring(revealed, start));
+                revealed = -1;
+            } else if (open && end === html.length) {
+                // one that never closes is a comment to the end everywhere but in Outlook
+                collect(rest);
+            }
+            // a comment to every client, written so the parser ends it where a browser does: the
+            // parser here reads on past "--!>" to the next "-->"
+            output += `${html.substring(from, start)}<!--${data}-->`;
+        }
+        from = end;
+    }
+    if (revealed >= 0) {
+        collect(html.substring(revealed));
+    }
+    return { html: output + html.substring(from), styled };
+}
+
+function parseDocument(html: string): ParsedDocument {
+    const source = truncate(html, MAX_HTML_LENGTH);
+    const { html: markup, styled } = stripConditionalComments(source);
+    const handler = new NestingLimitHandler();
+    new Parser(handler).end(markup);
+    return {
+        document: handler.root,
+        elements: handler.elements,
+        maxDepth: handler.maxDepth,
+        css: handler.sheets.map(sheet => textContent(sheet)).join('\n'),
+        conditionalStyle: styled.concat(handler.conditionalSheets.map(sheet => textContent(sheet))),
+        unreadableStyle: handler.unreadableStyle,
+        truncated: handler.stopped || source.length !== String(html ?? '').length
+    };
 }
 
 function hasText(node: HtmlNode): boolean {
@@ -463,20 +761,12 @@ function hasText(node: HtmlNode): boolean {
     return hasChildren(node) && node.children.some(hasText);
 }
 
-/** What the walk over the document counts, and the rules it tests each element against */
-interface Walk {
-    hiddenElements: number;
-    invisibleCharacters: number;
-    rules: HidingRule[];
-}
-
 /**
  * The declarations that apply to an element, in the order of the cascade, so the last one for a
  * property is the one that holds: the matching rules by specificity and then by their place in the
  * sheet, then the style attribute, then the "!important" declarations of the rules in the same
  * order, then those of the style attribute. Weighing them any other way would let a sender show
- * text to every reader that the summary leaves out: a later rule with a plainer selector would
- * hide what an earlier, more specific one shows
+ * text to every reader that the summary leaves out
  *
  * @param rules - In cascade order, as hidingRules() returns them
  */
@@ -487,13 +777,74 @@ function appliedDeclarations(element: HtmlElement, rules: HidingRule[]): Declara
             matched.push(...rule.declarations);
         }
     }
-    const inline = element.attribs.style ? declarations(element.attribs.style) : [];
+    // only what the check reads, so an element styled for color and fonts alone has nothing to weigh
+    const inline = element.attribs.style ? declarations(element.attribs.style).filter(([property]) => HIDING_PROPERTIES.has(property)) : [];
     if (!matched.length && !inline.some(declaration => declaration[2])) {
         return inline;
     }
-    const normal = (declaration: Declarations[number]): boolean => !declaration[2];
-    const important = (declaration: Declarations[number]): boolean => declaration[2];
-    return [...matched.filter(normal), ...inline.filter(normal), ...matched.filter(important), ...inline.filter(important)];
+    const normal: Declarations = [];
+    const important: Declarations = [];
+    for (const declaration of [...matched, ...inline]) {
+        (declaration[2] ? important : normal).push(declaration);
+    }
+    // the rules come before the attribute in both, so this is the cascade order
+    return normal.concat(important);
+}
+
+/**
+ * The walk over the document: what it counts, the rules it tests each element against, and what it
+ * learned about each element, so no element is tested twice
+ */
+class Walk {
+    hiddenElements = 0;
+    invisibleCharacters = 0;
+    private readonly rules: HidingRule[];
+    private readonly appliedCache = new Map<HtmlElement, Declarations>();
+    private readonly setsInheritedCache = new Map<HtmlElement, boolean>();
+
+    constructor(rules: HidingRule[]) {
+        this.rules = rules;
+    }
+
+    // Kept only for an element whose declarations were read ahead of the walk, by setsInherited(),
+    // and dropped when the walk reaches it, since no element is reached twice
+    private applied(element: HtmlElement, keep: boolean): Declarations {
+        const cached = this.appliedCache.get(element);
+        if (cached) {
+            if (!keep) {
+                this.appliedCache.delete(element);
+            }
+            return cached;
+        }
+        const applied = appliedDeclarations(element, this.rules);
+        if (keep) {
+            this.appliedCache.set(element, applied);
+        }
+        return applied;
+    }
+
+    // Whether the element or anything inside it sets an inherited hiding property itself
+    private setsInherited(element: HtmlElement): boolean {
+        let sets = this.setsInheritedCache.get(element);
+        if (sets === undefined) {
+            sets = this.applied(element, true).some(([property]) => INHERITED_HIDING.has(property)) || this.insideSetsInherited(element);
+            this.setsInheritedCache.set(element, sets);
+        }
+        return sets;
+    }
+
+    // Whether anything inside the element sets an inherited hiding property, so text in it may show
+    private insideSetsInherited(element: HtmlElement): boolean {
+        return element.children.some(child => isTag(child) && this.setsInherited(child));
+    }
+
+    isHidden(element: HtmlElement): boolean {
+        const hidden = hiding(this.applied(element, false), element);
+        // an element hidden only by an inherited property is kept when something inside it sets the
+        // property again: what is left of its own text then reaches the model, rather than text a
+        // reader sees being taken from it
+        return hidden === 'final' || (hidden === 'inherited' && !this.insideSetsInherited(element));
+    }
 }
 
 // Each element is tested as the walk reaches it, so nothing under an element that was removed is
@@ -519,7 +870,7 @@ function stripHidden(node: HtmlNode | HtmlDocument, walk: Walk): void {
         if (HIDDEN_TAGS.has(child.name)) {
             return false;
         }
-        if (isHidden(appliedDeclarations(child, walk.rules), 'hidden' in child.attribs)) {
+        if (walk.isHidden(child)) {
             // a layout element with no text in it is not hidden content, only a spacer
             if (hasText(child)) {
                 walk.hiddenElements++;
@@ -574,11 +925,11 @@ function surfaceHead(document: HtmlDocument): void {
  * reader sees it, for the model
  */
 function visibleHtml(html: string): VisibleHtml {
-    const parsed = parseDocument(truncate(html, MAX_HTML_LENGTH).replace(CONDITIONAL_COMMENT, ''));
+    const parsed = parseDocument(html);
     const { document } = parsed;
     const links = collectLinks(document);
     // the rules are read before the style elements go with everything else that is not rendered
-    const walk: Walk = { hiddenElements: 0, invisibleCharacters: 0, rules: hidingRules(parsed) };
+    const walk = new Walk(hidingRules(parsed));
     stripHidden(document, walk);
     surfaceHead(document);
     return { links, hiddenElements: walk.hiddenElements, invisibleCharacters: walk.invisibleCharacters, html: () => serialize(document) };
@@ -586,7 +937,6 @@ function visibleHtml(html: string): VisibleHtml {
 
 /**
  * Removes the characters that take no space on screen
- *
  */
 function visibleText(input: unknown): { text: string; invisibleCharacters: number } {
     const text = String(input ?? '');
