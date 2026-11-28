@@ -44,7 +44,21 @@ which dependencies this library may use.
   (`isReasoningModel()`) get `reasoning_effort: "low"` unless told otherwise.
 - `src/lib/visible-text.ts` - drops hidden elements, scripts, styles and comments
   from HTML and invisible characters from text, so the model reads what the
-  recipient sees.
+  recipient sees. Hiding is read from `style` attributes and from the message's
+  own style sheets, weighed as the cascade does (specificity, sheet order, the style
+  attribute, then `!important`). The rule that matters most: removing text a reader
+  sees is worse than keeping text they do not, so when any rule that could show an
+  element again cannot be read (pseudo-class, sibling combinator, conditional or
+  unknown at-rule, `@import`, linked sheet, conditional comment, escaped name, the
+  rule cap or the work budget), the sheets count for nothing and only `style`
+  attributes do. Never "skip just that rule": two security reviews found lures
+  removed that way. Parser differentials count the same way (SVG/MathML, raw-text
+  containers, comments a browser ends at `--!>` or a CDATA `>`). Conditional comments
+  are read by a comment scanner that ends comments as a browser does; the old marker
+  regex left a bare `<!--` after every downlevel-revealed section and dropped the rest
+  of the message. Check a change here against Chromium with JavaScript off. Inherited hiding (visibility, font size, text indent) keeps an
+  element when something inside it sets the property again. The parser stops at `MAX_NESTING`
+  (500) levels, which bounds its quadratic stack and every recursive walk.
 - `src/lib/signals.ts` - checks run in code before the model sees the email
   (executable attachments, link text naming another host than its target,
   lookalike domains, display name and reply address mismatches, verified
@@ -166,7 +180,7 @@ Prettier options live in `.prettierrc.cjs`. CI (`.github/workflows/test.yaml`) r
 - **Pins:** never add or upgrade to an ESM-only dependency. Hold the last
   CommonJS major in `.ncurc.cjs` (`reject` or `target`) with a one-line comment
   explaining why; `npm run update` honors it. `nanoid`, `htmlparser2` (10.x),
-  `domutils` (3.x) and `dom-serializer` (2.x) are
+  `domutils` (3.x), `dom-serializer` (2.x), `css-select` (5.x) and `css-what` (6.x) are
   rejected; `undici` is held to the 7.x line by `target` (8.x requires
   Node >= 22.19). When `npm run update` proposes an upgrade, confirm
   `npm run test:cjs` still passes before accepting it.

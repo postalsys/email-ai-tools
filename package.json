@@ -88,6 +88,8 @@
     },
     "dependencies": {
         "@postalsys/email-text-tools": "3.1.2",
+        "css-select": "5.2.2",
+        "css-what": "6.2.2",
         "dom-serializer": "2.0.0",
         "domutils": "3.2.2",
         "htmlparser2": "10.1.0",

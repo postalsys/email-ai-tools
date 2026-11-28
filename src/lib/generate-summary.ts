@@ -6,6 +6,7 @@ import type { ApiRequestError, ApiRequestOptions } from './api-request.js';
 import { estimateTokens, fitPrompt, truncate, DEFAULT_MAX_ALLOWED_TOKENS } from './token-estimate.js';
 import { getApiUrl, OPENAI_API_BASE_URL } from './get-api-url.js';
 import { visibleHtml, visibleText } from './visible-text.js';
+import type { MessageLink } from './visible-text.js';
 import { authenticationBlock } from './authentication.js';
 import type { AuthenticationBlock, AuthenticationTrust } from './authentication.js';
 import { collectSignals, modelSignals, applySignals } from './signals.js';
@@ -32,7 +33,7 @@ export interface SummaryMessage {
         Array<{ filename?: string | null | undefined; contentType?: string | null | undefined; [key: string]: unknown } | null | undefined> | null | undefined;
     /** Plain text content */
     text?: string | null | undefined;
-    /** HTML content, converted to text when it is the fuller version */
+    /** HTML content, read in place of the plain text whenever it carries any text */
     html?: string | null | undefined;
 }
 
@@ -53,6 +54,8 @@ export interface GenerateSummaryOptions {
     topP?: number | string | null | undefined;
     /** Reasoning effort for reasoning models ("low" when unset for one) */
     reasoningEffort?: string | null | undefined;
+    /** Most tokens the model may spend on its answer, reasoning included (default 4000, 16000 from a "medium" effort up) */
+    maxCompletionTokens?: number | string | null | undefined;
     /** Ask for a JSON object response (default true), dropped when the model refuses it */
     jsonMode?: boolean | undefined;
     /** End-user identifier passed to the API */
@@ -177,11 +180,43 @@ const RISK_MAX = 5;
 const MAX_TEXT_LENGTH = 1000;
 const MAX_LIST_LENGTH = 50;
 
+// What a custom instruction set adds to the answer is bounded the same way at every level, and
+// in how far it nests and how many properties an object has: text in the message can ask the
+// model for more of anything
+const MAX_DEPTH = 4;
+const MAX_KEYS = 50;
+
+// The properties the default instructions ask for. With those instructions nothing else is
+// passed on: a property the model was not asked for is one the message asked for, and a
+// consumer reading "verified": true beside the risk score cannot tell who wrote it. Each property
+// lists the keys of the object it holds, or of every entry of the list it holds, and null when it
+// holds a single value. The risk signals are written by code after this, never by the model
+const DOCUMENTED: Record<string, string[] | null> = {
+    summary: null,
+    sentiment: null,
+    shouldReply: null,
+    riskAssessment: ['risk', 'assessment'],
+    events: ['description', 'type', 'startTime', 'endTime', 'location'],
+    actions: ['description', 'dueDate']
+};
+
+// The answer is paid for by the token and nothing in the request bounded it: the documented
+// object takes a few hundred tokens, and text in the message can ask for an essay. Reasoning
+// tokens count against the same limit, so a model told to reason harder gets more room
+const DEFAULT_MAX_COMPLETION_TOKENS = 4000;
+const REASONING_MAX_COMPLETION_TOKENS = 16000;
+const DEEP_REASONING_EFFORT = 'medium';
+
 // Request parameters a backend may refuse with a 400 that names them. Such a parameter is
 // dropped and the request repeated, and the refusal is remembered per endpoint and model so the
 // next call does not pay for it again. OpenAI's reasoning models reject the sampling parameters,
-// its chat models reject reasoning_effort, and a compatible server may know none of them
-const OPTIONAL_PARAMS = ['response_format', 'reasoning_effort', 'temperature', 'top_p'];
+// its chat models reject reasoning_effort, and a compatible server may know none of them, the
+// newer name of the answer limit included
+const OPTIONAL_PARAMS = ['response_format', 'reasoning_effort', 'temperature', 'top_p', 'max_completion_tokens', 'max_tokens'];
+
+// A refused parameter that has an older name is tried under that name before it goes: a server
+// that predates max_completion_tokens still bounds the answer with max_tokens
+const PARAM_FALLBACKS: Record<string, string> = { max_completion_tokens: 'max_tokens' };
 const unsupportedParams = new Map<string, Set<string>>();
 
 const DEFAULT_SYSTEM_PROMPT = `
@@ -373,24 +408,6 @@ function parseJsonObject(output: string): Record<string, any> {
     return value;
 }
 
-function walkAndRemoveNull(branch: any): void {
-    if (typeof branch !== 'object' || !branch) {
-        return;
-    }
-    for (const key of Object.keys(branch)) {
-        const subBranch = branch[key];
-        if (Array.isArray(subBranch)) {
-            for (const entry of subBranch) {
-                walkAndRemoveNull(entry);
-            }
-        } else if (subBranch && typeof subBranch === 'object') {
-            walkAndRemoveNull(subBranch);
-        } else if (!['boolean', 'string', 'number'].includes(typeof subBranch) || subBranch === '') {
-            delete branch[key];
-        }
-    }
-}
-
 function setOrDelete(obj: Record<string, unknown>, key: string, value: unknown): void {
     if (value === undefined || value === null || value === '') {
         delete obj[key];
@@ -431,16 +448,77 @@ function toBoolean(value: unknown): boolean | null {
     return null;
 }
 
+function keepKeys(obj: Record<string, unknown>, keys: string[]): void {
+    for (const key of Object.keys(obj)) {
+        if (!keys.includes(key)) {
+            delete obj[key];
+        }
+    }
+}
+
+// Drops everything DOCUMENTED does not list, at every level it describes
+function keepDocumented(values: Record<string, any>): void {
+    keepKeys(values, Object.keys(DOCUMENTED));
+    for (const [key, keys] of Object.entries(DOCUMENTED)) {
+        if (keys && values[key] && typeof values[key] === 'object') {
+            for (const entry of ([] as Array<Record<string, unknown>>).concat(values[key])) {
+                keepKeys(entry, keys);
+            }
+        }
+    }
+}
+
+/**
+ * Bounds a parsed value in place: text is trimmed and cut, a list and the properties of an object
+ * are held to a count, and whatever nests deeper than a consumer would read is dropped without
+ * being walked. A property that is null or empty goes, and so does "__proto__" at every level, so
+ * the result is safe to merge
+ *
+ * @returns The value, or undefined for one that nests too deep
+ */
+function boundValue(value: unknown, depth: number): unknown {
+    if (typeof value === 'string') {
+        return freeText(value);
+    }
+    if (!value || typeof value !== 'object') {
+        return value;
+    }
+    if (depth >= MAX_DEPTH) {
+        return undefined;
+    }
+    if (Array.isArray(value)) {
+        value.length = Math.min(value.length, MAX_LIST_LENGTH);
+        for (let i = 0; i < value.length; i++) {
+            value[i] = boundValue(value[i], depth + 1);
+        }
+        return value;
+    }
+    const obj = value as Record<string, unknown>;
+    let kept = 0;
+    for (const key of Object.keys(obj)) {
+        const bounded = key === '__proto__' || kept >= MAX_KEYS ? undefined : boundValue(obj[key], depth + 1);
+        if (bounded === undefined || bounded === null || bounded === '') {
+            delete obj[key];
+        } else {
+            obj[key] = bounded;
+            kept++;
+        }
+    }
+    return obj;
+}
+
 /**
  * Brings the properties the default instructions ask for into their documented shape, and drops
  * a value that cannot be made to fit. Properties a custom instruction set adds are passed on as
- * they came, less null and empty values
+ * they came, less null and empty values and within the bounds of boundValue(). With the default
+ * instructions there are no such properties, and anything undocumented is dropped
  *
  * @param values - Parsed model output
+ * @param documentedOnly - Whether the default instructions were used
  * @returns The same object, normalized in place
  */
-function normalizeResult(values: Record<string, any>): SummaryResult {
-    walkAndRemoveNull(values);
+function normalizeResult(values: Record<string, any>, documentedOnly: boolean): SummaryResult {
+    boundValue(values, 0);
 
     if ('sentiment' in values) {
         const sentiment = asText(values.sentiment).trim().toLowerCase();
@@ -477,11 +555,20 @@ function normalizeResult(values: Record<string, any>): SummaryResult {
             const list = ([] as any[])
                 .concat(values[key])
                 .filter(entry => entry && typeof entry === 'object' && !Array.isArray(entry))
-                .slice(0, MAX_LIST_LENGTH)
-                .map(normalizeEntry)
+                .map(entry => {
+                    normalizeEntry(entry);
+                    if (documentedOnly) {
+                        keepKeys(entry, DOCUMENTED[key]!);
+                    }
+                    return entry;
+                })
                 .filter(entry => Object.keys(entry).length);
             setOrDelete(values, key, list.length ? list : null);
         }
+    }
+
+    if (documentedOnly) {
+        keepDocumented(values);
     }
 
     return values;
@@ -495,6 +582,10 @@ async function requestChat(url: string, payload: Record<string, any>, requestOpt
     const cacheKey = `${url}|${payload.model}`;
     const dropped = unsupportedParams.get(cacheKey) || new Set<string>();
     for (const name of dropped) {
+        const fallback = PARAM_FALLBACKS[name];
+        if (fallback && name in payload && !dropped.has(fallback)) {
+            payload[fallback] = payload[name];
+        }
         delete payload[name];
     }
 
@@ -514,8 +605,13 @@ async function requestChat(url: string, payload: Record<string, any>, requestOpt
                 throw err;
             }
 
-            // every retry removes a key, so the loop ends with the optional parameters
+            // every retry removes a key, so the loop ends with the optional parameters. A fallback
+            // name is one of them, so it is tried once at most
             for (const name of refused) {
+                const fallback = PARAM_FALLBACKS[name];
+                if (fallback && !dropped.has(fallback) && !(fallback in payload)) {
+                    payload[fallback] = payload[name];
+                }
                 delete payload[name];
                 dropped.add(name);
             }
@@ -533,6 +629,20 @@ async function requestChat(url: string, payload: Record<string, any>, requestOpt
  */
 function resetParameterCache(): void {
     unsupportedParams.clear();
+}
+
+/**
+ * The body as the reader sees it, with what was found on the way. The parsed HTML stays in here,
+ * so it is not kept alive for the length of the API request
+ */
+function readBody(message: SummaryMessage): { text: string; invisibleCharacters: number; links: MessageLink[] | null; hiddenElements: number } {
+    const html = message.html ? visibleHtml(message.html) : null;
+    if (!html) {
+        return Object.assign(visibleText(message.text), { links: null, hiddenElements: 0 });
+    }
+    const htmlText = htmlToText(html.html());
+    const read = htmlText.trim() || html.hiddenElements ? { text: htmlText, invisibleCharacters: html.invisibleCharacters } : visibleText(message.text);
+    return Object.assign(read, { links: html.links, hiddenElements: html.hiddenElements });
 }
 
 /**
@@ -567,20 +677,13 @@ async function generateSummary(
     const instructions = asText(opts.instructions).trim() || DEFAULT_INSTRUCTIONS;
     const system = systemContent(systemPrompt, instructions);
 
-    // the model reads what the recipient sees: hidden elements and invisible characters go. The
-    // HTML is parsed whenever there is one, since its links are checked either way, and
-    // converted only when it is the fuller version of the body
-    const html = message.html ? visibleHtml(message.html) : null;
-    let text = asText(message.text);
-    let invisibleCharacters;
-    if (html && message.html!.length >= text.length) {
-        text = htmlToText(html.html());
-        invisibleCharacters = html.invisibleCharacters;
-    } else {
-        const visible = visibleText(text);
-        text = visible.text;
-        invisibleCharacters = visible.invisibleCharacters;
-    }
+    // the model reads what the recipient sees: hidden elements and invisible characters go. A
+    // mail client shows the HTML part whenever there is one, so that is the part read, however
+    // long the plain text beside it: a sender picks both, and a plain part nobody is shown is
+    // where text meant for the model alone would go. The plain part is read only for a message
+    // without HTML, or with HTML that carries no text at all: when the only text of the HTML was
+    // hidden, the reader is shown nothing, and the plain part is not what they see either
+    const { text, invisibleCharacters, links, hiddenElements } = readBody(message);
 
     const trust: AuthenticationTrust = {
         trustedAuthservIds: ([] as string[])
@@ -602,10 +705,10 @@ async function generateSummary(
         from: input.from,
         replyTo: input.headers['reply-to'],
         attachments: message.attachments,
-        links: html ? html.links : null,
+        links,
         text,
         authentication: input.authentication,
-        hiddenElements: html ? html.hiddenElements : 0,
+        hiddenElements,
         invisibleCharacters
     });
     const shownSignals = modelSignals(signals);
@@ -652,6 +755,11 @@ async function generateSummary(
         payload.reasoning_effort = reasoningEffort;
     }
 
+    const maxCompletionTokens = optionalNumber(opts.maxCompletionTokens) ?? 0;
+    const deepReasoning = REASONING_EFFORTS.indexOf(reasoningEffort) >= REASONING_EFFORTS.indexOf(DEEP_REASONING_EFFORT);
+    payload.max_completion_tokens =
+        maxCompletionTokens >= 1 ? Math.floor(maxCompletionTokens) : deepReasoning ? REASONING_MAX_COMPLETION_TOKENS : DEFAULT_MAX_COMPLETION_TOKENS;
+
     // A reasoning model refuses the sampling parameters while it reasons; with the effort
     // switched off (GPT-5.1 and later) it takes them again, and the refusal fallback decides
     if (!reasoning || !reasoningEffort || reasoningEffort === 'none') {
@@ -682,7 +790,7 @@ async function generateSummary(
 
     let result: SummaryResult;
     try {
-        result = normalizeResult(parseJsonObject(output));
+        result = normalizeResult(parseJsonObject(output), instructions === DEFAULT_INSTRUCTIONS);
     } catch (err) {
         const error: SummaryError = new Error('Failed to parse output from OpenAI API', { cause: err });
         error.textContent = output;
@@ -725,6 +833,7 @@ export {
     DEFAULT_MODEL,
     DEFAULT_REASONING_EFFORT,
     DEFAULT_MAX_TOKENS,
+    DEFAULT_MAX_COMPLETION_TOKENS,
     DEFAULT_SYSTEM_PROMPT,
     DEFAULT_INSTRUCTIONS,
     REASONING_EFFORTS,
