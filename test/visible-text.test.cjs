@@ -95,6 +95,25 @@ describe('visibleHtml', () => {
         }
     });
 
+    it('counts the depth of an Outlook section from where it sits', () => {
+        let content = 'deepest';
+        for (let k = 0; k < 5; k++) {
+            content = '<div>'.repeat(450) + '<!--[if mso]>' + content + '<![endif]';
+        }
+        const html = '<p>shown</p><!--[if mso]>' + content + '<![endif]-->';
+        const text = htmlToText(visibleHtml(html).html());
+        assert.ok(text.includes('shown'));
+    });
+
+    it('trusts no author style, the hidden attribute included, with a content security policy in the message', () => {
+        for (const html of [
+            '<meta http-equiv="Content-Security-Policy" content="img-src \'none\'"><p hidden style="display:block">VISIBLE1 text</p>',
+            '<p>x</p><meta http-equiv="Content-Security-Policy" content="style-src \'none\'"><p hidden style="display:block">VISIBLE2 text</p>'
+        ]) {
+            assert.ok(/VISIBLE\d text/.test(htmlToText(visibleHtml(html).html())), html);
+        }
+    });
+
     it('reads a node with a hundred thousand children without overflowing the stack', () => {
         const text = htmlToText(visibleHtml('first' + '<br>'.repeat(200000) + 'last').html());
         assert.ok(text.includes('first') && text.includes('last'));
