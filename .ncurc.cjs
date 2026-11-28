@@ -22,6 +22,10 @@ module.exports = {
         // CommonJS builds are 10.x, 3.x and 2.x
         'htmlparser2',
         'domutils',
-        'dom-serializer'
+        'dom-serializer',
+        // css-select 6+ and css-what 7+ are "type": "module" for the same reason; 5.x and 6.x are
+        // the last CommonJS lines
+        'css-select',
+        'css-what'
     ]
 };

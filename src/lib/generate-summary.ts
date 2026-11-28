@@ -6,6 +6,7 @@ import type { ApiRequestError, ApiRequestOptions } from './api-request.js';
 import { estimateTokens, fitPrompt, truncate, DEFAULT_MAX_ALLOWED_TOKENS } from './token-estimate.js';
 import { getApiUrl, OPENAI_API_BASE_URL } from './get-api-url.js';
 import { visibleHtml, visibleText } from './visible-text.js';
+import type { MessageLink } from './visible-text.js';
 import { authenticationBlock } from './authentication.js';
 import type { AuthenticationBlock, AuthenticationTrust } from './authentication.js';
 import { collectSignals, modelSignals, applySignals } from './signals.js';
@@ -32,7 +33,7 @@ export interface SummaryMessage {
         Array<{ filename?: string | null | undefined; contentType?: string | null | undefined; [key: string]: unknown } | null | undefined> | null | undefined;
     /** Plain text content */
     text?: string | null | undefined;
-    /** HTML content, converted to text when it is the fuller version */
+    /** HTML content, read in place of the plain text whenever it carries any text */
     html?: string | null | undefined;
 }
 
@@ -536,6 +537,20 @@ function resetParameterCache(): void {
 }
 
 /**
+ * The body as the reader sees it, with what was found on the way. The parsed HTML stays in here,
+ * so it is not kept alive for the length of the API request
+ */
+function readBody(message: SummaryMessage): { text: string; invisibleCharacters: number; links: MessageLink[] | null; hiddenElements: number } {
+    const html = message.html ? visibleHtml(message.html) : null;
+    if (!html) {
+        return Object.assign(visibleText(message.text), { links: null, hiddenElements: 0 });
+    }
+    const htmlText = htmlToText(html.html());
+    const read = htmlText.trim() || html.hiddenElements ? { text: htmlText, invisibleCharacters: html.invisibleCharacters } : visibleText(message.text);
+    return Object.assign(read, { links: html.links, hiddenElements: html.hiddenElements });
+}
+
+/**
  * Analyzes an email message with a chat model and returns what the model reported, untouched
  * except for normalization of the documented properties, beside the request usage
  *
@@ -567,20 +582,13 @@ async function generateSummary(
     const instructions = asText(opts.instructions).trim() || DEFAULT_INSTRUCTIONS;
     const system = systemContent(systemPrompt, instructions);
 
-    // the model reads what the recipient sees: hidden elements and invisible characters go. The
-    // HTML is parsed whenever there is one, since its links are checked either way, and
-    // converted only when it is the fuller version of the body
-    const html = message.html ? visibleHtml(message.html) : null;
-    let text = asText(message.text);
-    let invisibleCharacters;
-    if (html && message.html!.length >= text.length) {
-        text = htmlToText(html.html());
-        invisibleCharacters = html.invisibleCharacters;
-    } else {
-        const visible = visibleText(text);
-        text = visible.text;
-        invisibleCharacters = visible.invisibleCharacters;
-    }
+    // the model reads what the recipient sees: hidden elements and invisible characters go. A
+    // mail client shows the HTML part whenever there is one, so that is the part read, however
+    // long the plain text beside it: a sender picks both, and a plain part nobody is shown is
+    // where text meant for the model alone would go. The plain part is read only for a message
+    // without HTML, or with HTML that carries no text at all: when the only text of the HTML was
+    // hidden, the reader is shown nothing, and the plain part is not what they see either
+    const { text, invisibleCharacters, links, hiddenElements } = readBody(message);
 
     const trust: AuthenticationTrust = {
         trustedAuthservIds: ([] as string[])
@@ -602,10 +610,10 @@ async function generateSummary(
         from: input.from,
         replyTo: input.headers['reply-to'],
         attachments: message.attachments,
-        links: html ? html.links : null,
+        links,
         text,
         authentication: input.authentication,
-        hiddenElements: html ? html.hiddenElements : 0,
+        hiddenElements,
         invisibleCharacters
     });
     const shownSignals = modelSignals(signals);

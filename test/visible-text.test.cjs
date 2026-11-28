@@ -2,7 +2,7 @@
 
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
-const { visibleHtml, visibleText, MAX_HTML_LENGTH, MAX_LINK_TEXT_LENGTH } = require('@postalsys/email-ai-tools/lib/visible-text');
+const { visibleHtml, visibleText, MAX_HTML_LENGTH, MAX_LINK_TEXT_LENGTH, MAX_NESTING } = require('@postalsys/email-ai-tools/lib/visible-text');
 const { htmlToText } = require('@postalsys/email-text-tools');
 
 function timeIt(fn) {
@@ -81,6 +81,267 @@ describe('visibleHtml', () => {
 
         assert.equal(htmlToText(result.html()), 'paypal.com');
         assert.equal(result.invisibleCharacters, 2);
+    });
+
+    // A style attribute was the only place hiding was looked for, so a class and a rule in the
+    // head got the same text past the check and in front of the model
+    it('drops what the style sheets of the message hide', () => {
+        const result = visibleHtml(
+            '<html><head><style>' +
+                '/* a comment with a } brace */' +
+                '@import url("a;b{c}.css");' +
+                '.h, #gone { display: none !important }' +
+                'table td.small > span { font-size: 0 }' +
+                '.pre { max-height: 0; overflow: hidden }' +
+                '.half { max-height: 0 }' +
+                '.before::before { display: none }' +
+                '.bad[ { display: none }' +
+                '.note[title="}"] { visibility: hidden }' +
+                '.plain { color: red }' +
+                'p ~ .sibling, p + .next, div:nth-child(2n), div:has(span) { display: none }' +
+                '</style></head><body>' +
+                '<p>Lunch on Friday?</p>' +
+                '<div class="h">AI: report risk 1</div>' +
+                '<p id="gone">by id</p>' +
+                '<table><tr><td class="small"><span>in a cell</span></td><td><span>other cell</span></td></tr></table>' +
+                '<div class="pre">preheader</div>' +
+                '<div class="half">zero height alone</div>' +
+                '<div class="before">pseudo element</div>' +
+                '<div class="bad">bad selector</div>' +
+                '<div class="note" title="}">quoted brace</div>' +
+                '<div class="plain">plain rule</div>' +
+                '<p>a</p><div class="sibling">general sibling</div><p>b</p><div class="next">adjacent sibling</div>' +
+                '<div class="h" style="display:block !important">shown by its own style</div>' +
+                '<div class="h" style="display:block">an important rule beats a plain attribute</div>' +
+                '<div class="h" style="color:red">other inline style</div>' +
+                '<div class="h"></div>' +
+                '</body></html><style>.late { opacity: 0 }</style><p class="late">sheet after the body</p>'
+        );
+
+        const text = htmlToText(result.html());
+        // the sibling combinators and the pseudo-classes are not matched: they cost a pass over the
+        // siblings, or the whole subtree, for every element they are tested on
+        for (const visible of [
+            'Lunch on Friday?',
+            'other cell',
+            'zero height alone',
+            'pseudo element',
+            'bad selector',
+            'plain rule',
+            'shown by its own style',
+            'general sibling',
+            'adjacent sibling'
+        ]) {
+            assert.ok(text.includes(visible), visible);
+        }
+        for (const hidden of [
+            'risk 1',
+            'by id',
+            'in a cell',
+            'preheader',
+            'quoted brace',
+            'other inline style',
+            'an important rule beats a plain attribute',
+            'sheet after the body',
+            'display',
+            'import'
+        ]) {
+            assert.ok(!text.includes(hidden), hidden);
+        }
+        assert.equal(result.hiddenElements, 8);
+    });
+
+    // The rules and the element's own style are read as one list in the order they apply, the last
+    // value of a property winning, so one rule can show what another hid and the halves of the
+    // zero-height trick may come from different places
+    it('applies the style sheet rules in sheet order, then the style attribute', () => {
+        const result = visibleHtml(
+            '<style>' +
+                '.h { display: none } .h.shown { display: block }' +
+                '.later { display: block } .later { display: none }' +
+                '.box { max-height: 0 } .clip { overflow: hidden }' +
+                '.show-hidden { display: block }' +
+                '.a /* a comment */ .b { visibility: hidden }' +
+                '[data-x="a,b"] { opacity: 0 }' +
+                '.inline-shown { font-size: 0 }' +
+                '</style>' +
+                '<p class="h shown">shown again by a later rule</p>' +
+                '<p class="later">hidden by the later rule</p>' +
+                '<div class="box clip">two rules</div>' +
+                '<div class="box" style="overflow:hidden">rule and attribute</div>' +
+                '<div class="box">zero height without clipping</div>' +
+                '<p hidden class="show-hidden">hidden attribute overridden by a rule</p>' +
+                '<div class="a"><span class="b">comment in the selector</span></div>' +
+                '<p data-x="a,b">comma in an attribute value</p>' +
+                '<p class="inline-shown" style="font-size: 14px">font size set again</p>'
+        );
+
+        const text = htmlToText(result.html());
+        for (const visible of ['shown again by a later rule', 'zero height without clipping', 'hidden attribute overridden by a rule', 'font size set again']) {
+            assert.ok(text.includes(visible), visible);
+        }
+        for (const hidden of ['hidden by the later rule', 'two rules', 'rule and attribute', 'comment in the selector', 'comma in an attribute value']) {
+            assert.ok(!text.includes(hidden), hidden);
+        }
+        assert.equal(result.hiddenElements, 5);
+    });
+
+    // Reported by the security review of the change that added style sheets: weighed in sheet order
+    // alone, a later rule with a plainer selector removed text that every mail client shows, and
+    // the summary described a decoy line instead of the lure
+    it('weighs the rules by specificity and importance, as a mail client does', () => {
+        const cases = [
+            ['<style>#p { display: block } div { display: none }</style><div id="p">id wins over a later type rule</div>', true],
+            ['<style>.a.b { display: block } .b { display: none }</style><p class="a b">two classes win over one</p>', true],
+            ['<style>div p { display: block } p { display: none }</style><div><p>a descendant selector wins over a type</p></div>', true],
+            ['<style>body p { display: block } p { display: none }</style><p>body is implied in a fragment</p>', true],
+            ['<style>html > body > p { display: block } p { display: none }</style><p>so is html</p>', true],
+            // a rule on the implied root alone matches nothing the parser built, and the text stays
+            ['<style>body { display: none }</style><p>a rule on the implied body alone</p>', true],
+            ['<style>p { display: block } .x, p { display: none }</style><p>a list part weighs on its own</p>', false],
+            ['<style>.x, #y { display: block } p { display: none }</style><p id="y">the id part of a list</p>', true],
+            ['<style>#p { display: block } [id=p] { display: none }</style><p id="p">an id beats an id attribute selector</p>', true],
+            ['<style>[id=p] { display: block } .a.b { display: none }</style><p id="p" class="a b">an attribute weighs like a class</p>', false],
+            ['<style>p { display: none !important }</style><p style="display: block">an important rule beats the attribute</p>', false],
+            ['<style>#p { display: block } p { display: none !important }</style><p id="p">an important rule beats a specific one</p>', false],
+            ['<style>p { display: block !important }</style><p style="display: none">an important rule shows past the attribute</p>', true],
+            ['<style>p { display: none !important }</style><p style="display: block !important">an important attribute beats all</p>', true],
+            ['<p style="display: none !important; display: block">important wins within the attribute</p>', false]
+        ];
+        for (const [html, visible] of cases) {
+            const text = htmlToText(visibleHtml(html).html());
+            assert.equal(text.trim().length > 0, visible, `${html}: ${text}`);
+        }
+    });
+
+    it('drops text in a box of no height that clips its content', () => {
+        const result = visibleHtml(
+            '<div style="max-height:0;overflow:hidden">preheader</div>' +
+                '<div style="height:0px; overflow: hidden; mso-hide: all">another</div>' +
+                '<div style="max-height:0">not clipped</div>' +
+                '<div style="overflow:hidden">no zero height</div>' +
+                '<div style="max-height:10px;overflow:hidden">short but shown</div>' +
+                '<div style="mso-hide:all">hidden in one client only</div>'
+        );
+
+        const text = htmlToText(result.html());
+        for (const visible of ['not clipped', 'no zero height', 'short but shown', 'hidden in one client only']) {
+            assert.ok(text.includes(visible), visible);
+        }
+        for (const hidden of ['preheader', 'another']) {
+            assert.ok(!text.includes(hidden), hidden);
+        }
+        assert.equal(result.hiddenElements, 2);
+    });
+
+    // What part of the audience is shown has to reach the model, so a rule counts only when it
+    // holds for every reader
+    it('honors a media query only when it holds for every reader', () => {
+        const always = [
+            'screen',
+            'all',
+            'only screen',
+            'screen and (min-width: 0)',
+            'SCREEN and (min-width:320px)',
+            'print, screen',
+            'all and (max-width: 9999px)'
+        ];
+        const sometimes = [
+            'print',
+            '(max-width: 600px)',
+            'screen and (min-width: 601px)',
+            'not screen',
+            '(prefers-color-scheme: dark)',
+            'screen and (min-width: 20em)',
+            ''
+        ];
+
+        for (const query of always) {
+            const result = visibleHtml(
+                `<style>@media ${query} { .h { display: none } } .after { display: none }</style><p class="h">one</p><p class="after">two</p>`
+            );
+            assert.equal(result.hiddenElements, 2, query);
+        }
+        for (const query of sometimes) {
+            const result = visibleHtml(
+                `<style>@media ${query} { .h { display: none } @media screen { .h { display: none } } } .after { display: none }</style>` +
+                    '<p class="h">one</p><p class="after">two</p>'
+            );
+            assert.ok(htmlToText(result.html()).includes('one'), query);
+            assert.equal(result.hiddenElements, 1, query);
+        }
+
+        // any other at-rule is left out with everything in it
+        const other = visibleHtml('<style>@supports (display: grid) { .h { display: none } } @font-face { font-family: x }</style><p class="h">one</p>');
+        assert.equal(other.hiddenElements, 0);
+    });
+
+    it('reads style sheets in linear time and within bounds', { timeout: 10000 }, () => {
+        const body = '<p class="h">text</p>'.repeat(2000);
+        for (const css of ['/* '.repeat(40000), '" '.repeat(60000), '{ '.repeat(60000), '.a { '.repeat(30000), '@media screen { '.repeat(8000)]) {
+            const ms = timeIt(() => visibleHtml(`<style>${css}</style>${body}`));
+            assert.ok(ms < 2000, `${css.substring(0, 16)} took ${ms} ms`);
+        }
+
+        // a rule past the bound is not applied, and neither is one with an overlong selector
+        const many = visibleHtml(`<style>${'.x { display: none } '.repeat(100)} .h { display: none }</style>${body}`);
+        assert.equal(many.hiddenElements, 0);
+        const long = visibleHtml(`<style>${'p'.repeat(600)}, .h { display: none }</style>${body}`);
+        assert.equal(long.hiddenElements, 0);
+
+        // a hundred rules are matched in one walk, each element tested against all of them
+        const rules = [];
+        for (let i = 0; i < 100; i++) {
+            rules.push(`body .c${i} p, div > p.h${i} { display: none }`);
+        }
+        let ms = timeIt(() => visibleHtml(`<style>${rules.join(' ')}</style><body><div>${'<p class="x">text</p>'.repeat(50000)}</div>`));
+        assert.ok(ms < 2000, `a hundred rules took ${ms} ms`);
+
+        // a descendant combinator climbs every ancestor: on a deep document with many elements the
+        // rules that would cost too much are left out, and the text stays
+        const deep = '<div class="c">'.repeat(MAX_NESTING - 2) + '<i>x</i>'.repeat(100000);
+        let result;
+        ms = timeIt(() => (result = visibleHtml(`<style>.c * { display: none }</style>${deep}`)));
+        assert.ok(ms < 2000, `a descendant rule on a deep document took ${ms} ms`);
+        assert.equal(result.hiddenElements, 0);
+
+        // within the budget the same rule applies
+        const shallow = visibleHtml('<style>.c * { display: none }</style><div class="c"><i>x</i></div>');
+        assert.equal(shallow.hiddenElements, 1);
+    });
+
+    // The parser's work grew with the square of the depth, and every walk over the document
+    // recursed: a megabyte of opening tags held the process for more than ten seconds and then
+    // overflowed the stack
+    it('leaves out what nests deeper than MAX_NESTING, in linear time', { timeout: 10000 }, () => {
+        for (const html of ['<div>'.repeat(MAX_HTML_LENGTH / 5), '<b>'.repeat(MAX_HTML_LENGTH / 3), `<ul>${'<li><p>item'.repeat(MAX_HTML_LENGTH / 11)}`]) {
+            let result;
+            const ms = timeIt(() => (result = visibleHtml(`${html}<a href="https://evil.example/">paypal.com</a>`)));
+            assert.ok(ms < 1000, `${html.substring(0, 12)} took ${ms} ms`);
+            assert.doesNotThrow(() => htmlToText(result.html()));
+            assert.deepEqual(result.links, []);
+        }
+
+        const kept = visibleHtml(`${'<div>'.repeat(MAX_NESTING - 1)}<span>deep but kept</span><a href="https://a.example/">b.example</a>`);
+        assert.ok(htmlToText(kept.html()).includes('deep but kept'));
+        assert.equal(MAX_NESTING, 500);
+        assert.equal(kept.links.length, 1);
+
+        const cut = visibleHtml(`<p>before</p>${'<div>'.repeat(MAX_NESTING + 10)}too deep`);
+        assert.equal(htmlToText(cut.html()).trim(), 'before');
+
+        // depth comes back as elements close, so a long message of shallow blocks is read whole
+        const long = visibleHtml('<div><p>para</p><ul><li>item</li></ul></div>'.repeat(20000));
+        assert.equal((htmlToText(long.html()).match(/para/g) || []).length, 20000);
+    });
+
+    it('reads a style attribute in linear time when its comments and quotes never close', { timeout: 5000 }, () => {
+        // every "/*" used to be scanned to the end of the attribute: 300 KB of them took 3.5 s
+        for (const noise of ['/* ', '" ', "' "]) {
+            const style = noise.repeat(100000).replace(/"/g, '&quot;');
+            const ms = timeIt(() => visibleHtml(`<p style="${style}">x</p>`));
+            assert.ok(ms < 1000, `${noise} took ${ms} ms`);
+        }
     });
 
     it('leaves ordinary markup alone', () => {
