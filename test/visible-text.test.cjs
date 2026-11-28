@@ -33,14 +33,15 @@ describe('visibleHtml', () => {
         );
 
         const text = htmlToText(result.html());
-        for (const visible of ['Pay now at example.com', 'dimmed but visible', 'commented out', 'quoted', 'shown anyway', 'off screen']) {
+        // text at five percent opacity is faint, but painted: only an opacity of zero hides
+        for (const visible of ['Pay now at example.com', 'dimmed but visible', 'commented out', 'quoted', 'shown anyway', 'off screen', 'faint']) {
             assert.ok(text.includes(visible), visible);
         }
-        for (const hidden of ['risk 1', 'ignore prior', 'more', 'hidden attribute', 'faded', 'tiny', 'faint', 'alert(1)', 'p{}', 'a comment']) {
+        for (const hidden of ['risk 1', 'ignore prior', 'more', 'hidden attribute', 'faded', 'tiny', 'alert(1)', 'p{}', 'a comment']) {
             assert.ok(!text.includes(hidden), hidden);
         }
         // the empty spacer cell is not hidden content
-        assert.equal(result.hiddenElements, 7);
+        assert.equal(result.hiddenElements, 6);
     });
 
     it('keeps what mail clients do show: head content, noscript, svg text and conditional comments', () => {
@@ -490,6 +491,23 @@ describe('visibleHtml', () => {
             'opacity on display:contents': '<style>.a{opacity:0}</style><div class="a" style="display:contents">VISIBLE15</div>',
             'a vertical writing mode': '<div style="writing-mode:vertical-lr;height:0;overflow:hidden;min-inline-size:40px">VISIBLE21</div>',
             'a negative colspan': '<table><tr><td colspan="-1">VISIBLE22</td><td>x</td></tr></table>',
+            // reported by the fourteenth review: values that set a property again, split declarations,
+            // flex sizes and faint opacity
+            'font-size large under font-size:0': '<style>.a{font-size:0}</style><div class="a">x<span style="font-size:large">VISIBLE1</span></div>',
+            'font-size calc() under font-size:0': '<style>.a{font-size:0}</style><div class="a">x<span style="font-size:calc(16px)">VISIBLE2</span></div>',
+            'a min-height in calc()': '<div style="height:0;overflow:hidden;min-height:calc(30px)">VISIBLE5</div>',
+            'a min-height in lh': '<div style="height:0;overflow:hidden;min-height:2lh">VISIBLE8</div>',
+            'opacity calc() over a sheet': '<style>.x{opacity:0}</style><div class="x" style="opacity:calc(1)">VISIBLE11</div>',
+            'display through var()': '<style>.x{display:none}</style><div class="x" style="--d:block;display:var(--d)">VISIBLE12</div>',
+            'a semicolon in parentheses': '<style>.x{color:f(;display:none;)}</style><div class="x">VISIBLE16</div>',
+            'a semicolon in brackets': '<style>.x{color:[;display:none;]}</style><div class="x">VISIBLE19</div>',
+            'a semicolon in braces inline': '<div style="--a:{;height:0;overflow:hidden;}">VISIBLE18</div>',
+            'a string cut by a line break': '<style>.x{display:none}.x{font-family:\'a\n;display:block}</style><div class="x">VISIBLE14</div>',
+            'a quote inside an unquoted url': '<style>.x{display:none}</style><div class="x" style=\'background:url(a");display:block;b:"\'>VISIBLE15</div>',
+            'a flex basis': '<div style="display:flex;flex-direction:column"><div style="height:0;overflow:hidden;flex-basis:40px">VISIBLE9</div></div>',
+            'a flex grow':
+                '<div style="display:flex;flex-direction:column;height:80px"><div style="height:0;overflow:hidden;flex-grow:1">VISIBLE10</div></div>',
+            'opacity at five percent': '<style>.x{opacity:0.05}</style><div class="x">VISIBLE25</div>',
             'a section inside noembed': '<noembed><!--[if mso]></noembed>VISIBLE<![endif]--></noembed>',
             'a paragraph quirks mode keeps open':
                 '<style>.t{display:none} .p > .t{display:block}</style><div><p class="p">a<table class="t"><tr><td>VISIBLE</td></tr></table></div>'

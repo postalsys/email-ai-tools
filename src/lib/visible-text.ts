@@ -106,6 +106,9 @@ function skipNoise(text: string, i: number): number {
             j++;
         } else if (text[j] === quote) {
             return j + 1;
+        } else if (text[j] === '\n' || text[j] === '\r' || text[j] === '\f') {
+            // a string ends at a line break it did not escape, as CSS reads it (a bad string)
+            return j;
         }
     }
     return text.length;
@@ -160,6 +163,11 @@ const HIDING_PROPERTIES = new Set([
     'max-inline-size',
     'overflow-clip-margin',
     'writing-mode',
+    'flex',
+    'flex-basis',
+    'flex-grow',
+    '-webkit-box-flex',
+    '-webkit-box-flex-group',
     ...PADDING_PROPERTIES
 ]);
 
@@ -170,52 +178,72 @@ const HIDING_IN_TEXT = new RegExp(`(?:^|[{;\\s"'])(?:${[...HIDING_PROPERTIES].jo
 // counts too: CSS allows escapes in a property name, which no check here decodes
 const mentionsHiding = (text: string): boolean => text.includes('\\') || HIDING_IN_TEXT.test(text);
 
-function declarations(input: string): Declarations {
-    const list: Declarations = [];
-    for (const declaration of withoutNoise(input, false).split(';')) {
-        // a "!" followed by anything but "important" makes the declaration invalid, and a browser
-        // drops it ("display:none !ie" hides nothing)
-        const match = /^\s*([a-z-]+)\s*:\s*([^!]*?)\s*(!\s*important\s*)?$/i.exec(declaration);
-        if (!match) {
+/**
+ * Splits a declaration list where CSS does: at a ";" outside every bracket, string and url().
+ * Inside "(", "[" or "{" a ";" belongs to the value, a string ends at a line break it does not
+ * escape (and the declaration it is in is invalid), and an unquoted url() runs to its ")". Strings,
+ * urls and comments are left out of the text, since no value the hiding check reads needs them
+ */
+function splitDeclarations(input: string): Array<{ text: string; invalid: boolean }> {
+    const parts: Array<{ text: string; invalid: boolean }> = [];
+    let current = '';
+    let invalid = false;
+    let depth = 0;
+    for (let i = 0; i < input.length;) {
+        const char = input[i];
+        const noise = skipNoise(input, i);
+        if (noise !== i) {
+            // a string cut by a line break stops short of its closing quote
+            invalid = invalid || ((char === '"' || char === "'") && input[noise - 1] !== char);
+            current += ' ';
+            i = noise;
             continue;
         }
-        const property = match[1].toLowerCase();
-        const value = match[2].toLowerCase();
-        if (!HIDING_PROPERTIES.has(property) || validValue(property, value)) {
-            list.push([property, value, !!match[3]]);
+        if ((char === 'u' || char === 'U') && /^url\(\s*[^\s"')]/i.test(input.substring(i, i + 8))) {
+            let j = input.indexOf('(', i) + 1;
+            while (j < input.length && input[j] !== ')') {
+                j += input[j] === '\\\\' ? 2 : 1;
+            }
+            current += ' ';
+            i = j + 1;
+            continue;
         }
+        if (char === '(' || char === '[' || char === '{') {
+            depth++;
+        } else if ((char === ')' || char === ']' || char === '}') && depth > 0) {
+            depth--;
+        } else if (char === ';' && depth === 0) {
+            parts.push({ text: current, invalid });
+            current = '';
+            invalid = false;
+            i++;
+            continue;
+        }
+        current += char;
+        i++;
     }
-    return list;
+    parts.push({ text: current, invalid });
+    return parts;
 }
 
-const LENGTH = /^-?(?:\d+\.?\d*|\.\d+)(?:px|pt|pc|em|rem|ex|ch|cm|mm|in|q|vh|vw|vmin|vmax|%)$|^0$/;
-const KEYWORD_VALUES: Record<string, RegExp> = {
-    display: /^[a-z-]+(?:\s+[a-z-]+){0,2}$/,
-    visibility: /^(?:visible|hidden|collapse|inherit|initial|unset|revert|revert-layer)$/,
-    position: /^(?:static|relative|absolute|fixed|sticky|inherit|initial|unset|revert|revert-layer)$/,
-    overflow: /^(?:visible|hidden|clip|scroll|auto|overlay)(?:\s+(?:visible|hidden|clip|scroll|auto|overlay))?$/,
-    'overflow-y': /^(?:visible|hidden|clip|scroll|auto|overlay)$/,
-    opacity: /^(?:-?(?:\d+\.?\d*|\.\d+)%?|inherit|initial|unset|revert|revert-layer)$/
-};
-
 /**
- * Whether a browser accepts the value of a property the hiding check reads. One it rejects is a
- * declaration it drops, and so is it here: taking "opacity:0px" or a three-word overflow at its
- * word would hide what every reader sees. A length is accepted in its plain forms only; anything
- * else (a calc(), a var()) leaves the declaration out, which only ever keeps text
+ * The declarations of a declaration list, every value kept as written. A value counts as hiding only
+ * when it is clearly one ("none", an exact zero; see hiding()), so any other value, one a browser
+ * computes (calc(), var()), a keyword or one it rejects, keeps the text: as the last value for a
+ * property it undoes what an earlier one hid, which is what a browser does with every value it
+ * accepts. A declaration a browser drops whole (a "!" followed by anything but "important", a
+ * string cut by a line break) is dropped here too
  */
-function validValue(property: string, value: string): boolean {
-    const keywords = KEYWORD_VALUES[property];
-    if (keywords) {
-        return keywords.test(value);
+function declarations(input: string): Declarations {
+    const list: Declarations = [];
+    for (const { text, invalid } of splitDeclarations(input)) {
+        const match = /^\s*([a-z-]+)\s*:\s*([\s\S]*?)\s*(!\s*important\s*)?$/i.exec(text);
+        if (!match || invalid || match[2].includes('!')) {
+            continue;
+        }
+        list.push([match[1].toLowerCase(), match[2].toLowerCase(), !!match[3]]);
     }
-    if (property === 'writing-mode') {
-        return value.length > 0;
-    }
-    // sizes and paddings: one to four lengths or keywords
-    return value
-        .split(/\s+/)
-        .every(part => LENGTH.test(part) || /^(?:auto|none|inherit|initial|unset|revert|revert-layer|max-content|min-content|fit-content)$/.test(part));
+    return list;
 }
 
 // The hiding properties an element inside can set again: they are inherited, so text inside an
@@ -275,21 +303,41 @@ const UNCOLLAPSIBLE_TAGS = new Set(['html', 'body', 'fieldset', 'legend', 'dialo
 const BLOCK_DISPLAYS = new Set(['block', 'inline-block', 'flex', 'inline-flex', 'grid', 'inline-grid', 'list-item', 'flow-root']);
 
 // Sizes that set the height again in other words, and a margin the clipping is drawn out by
-const COLLAPSE_UNDOING = ['block-size', 'min-block-size', 'max-block-size', 'inline-size', 'min-inline-size', 'max-inline-size', 'overflow-clip-margin'];
+const COLLAPSE_UNDOING = [
+    'block-size',
+    'min-block-size',
+    'max-block-size',
+    'inline-size',
+    'min-inline-size',
+    'max-inline-size',
+    'overflow-clip-margin',
+    // a flex item's size along a column is set by these, whatever its height
+    'flex',
+    'flex-basis',
+    'flex-grow',
+    '-webkit-box-flex',
+    '-webkit-box-flex-group'
+];
 
 // A length of zero that holds whatever the box sits in. A percentage is resolved against the parent
 // and becomes auto when the parent's height is, which is the usual case
 const isAbsoluteZero = (value: string | undefined): boolean => /^0(?:\.0*)?(?:px|pt|pc|em|rem|ex|ch|cm|mm|in|q|vh|vw|vmin|vmax)?$/.test(value || '');
 
-// The vertical overflow as it resolves: the shorthand and the longhand in the order they apply, and
-// the second value of a two-value shorthand
+const OVERFLOW_KEYWORDS = new Set(['visible', 'hidden', 'clip', 'scroll', 'auto', 'overlay']);
+
+// The vertical overflow as it resolves: the shorthand and the longhand in the order they apply, the
+// second value of a two-value shorthand, and a value a browser rejects (three words, an unknown one)
+// skipped as it skips it
 function overflowY(applied: Declarations): string {
     let value = '';
     for (const [property, declared] of applied) {
-        if (property === 'overflow') {
-            const values = declared.split(/\s+/);
+        const values = declared.split(/\s+/);
+        if (!values.every(keyword => OVERFLOW_KEYWORDS.has(keyword))) {
+            continue;
+        }
+        if (property === 'overflow' && values.length <= 2) {
             value = values[1] || values[0];
-        } else if (property === 'overflow-y') {
+        } else if (property === 'overflow-y' && values.length === 1) {
             value = declared;
         }
     }
@@ -334,7 +382,7 @@ const isHidingFontSize = (value: string): boolean => /^0(?:\.0*)?(?:[a-z]+|%)?$/
 /**
  * How an element is hidden by what applies to it, the last value for a property winning (see
  * appliedDeclarations() for the order). "final" when nothing inside it can show text again: no
- * display, the hidden attribute, an opacity a child's own can only lower further. "inherited" when
+ * display, the hidden attribute, an opacity of zero, which a child's own cannot raise. "inherited" when
  * it is hidden by visibility or a font size below a pixel, which an element inside can set again.
  * "collapsed" for a box of no height that clips its content, which an element inside escapes when
  * it is positioned against something outside the box. Only what reliably hides text for every
@@ -355,7 +403,7 @@ function hiding(applied: Declarations, element: HtmlElement, hiddenAttributeTrus
         // the hidden attribute is a user agent rule, which an author display value overrides
         (hiddenAttribute && !style.has('display')) ||
         // a display:contents element draws no box, and its opacity hides nothing
-        (parseFloat(value('opacity')) < 0.1 && value('display') !== 'contents')
+        (/^(?:0+(?:\.0*)?|\.0+)%?$/.test(value('opacity')) && value('display') !== 'contents')
     ) {
         return 'final';
     }
