@@ -95,6 +95,69 @@ describe('visibleHtml', () => {
         }
     });
 
+    it('never throws on deep tag soup, however the parser builds it', () => {
+        // short random patterns repeated to 60KB, the shape every way past the nesting limit has
+        // taken: the adoption agency, sections, templates. Seeded, so a failure reproduces
+        const tokens = [
+            '<b>',
+            '</b>',
+            '<i>',
+            '<a>',
+            '</a>',
+            '<div>',
+            '</div>',
+            '<p>',
+            '<table>',
+            '<tr>',
+            '<td>',
+            '</td>',
+            '<template>',
+            '</template>',
+            '<select>',
+            '<option>',
+            '<svg>',
+            '<math>',
+            '<foreignObject>',
+            '<font>',
+            '<nobr>',
+            '<em>',
+            '<span>',
+            '<li>',
+            '<h1>',
+            '<form>',
+            '<button>',
+            '<!--[if mso]>',
+            '<![endif]-->',
+            '<![endif]',
+            '<xmp>',
+            '<marquee>',
+            '<object>',
+            '<s>',
+            '<code>',
+            '<dd>',
+            'x'
+        ];
+        let seed = 7;
+        const random = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+        for (let run = 0; run < 400; run++) {
+            const pattern = Array.from({ length: 2 + Math.floor(random() * 12) }, () => tokens[Math.floor(random() * tokens.length)]).join('');
+            const html = '<p>shown</p>' + pattern.repeat(Math.ceil(60000 / pattern.length));
+            assert.doesNotThrow(() => htmlToText(visibleHtml(html).html()), pattern);
+        }
+    });
+
+    it('holds the nesting limit when the parser moves nodes between elements', () => {
+        // the adoption agency moves a block's children into a new formatting element before that
+        // element has a place in the tree, nine blocks deep so its outer loop leaves one behind
+        for (const html of [
+            '<p>shown</p>' + ('<b>' + '<div>'.repeat(9) + '</b>').repeat(300) + 'after',
+            '<p>shown</p>' + ('<a><b>' + '<div>'.repeat(9) + '</a>').repeat(300) + 'after'
+        ]) {
+            const text = htmlToText(visibleHtml(html).html());
+            assert.ok(text.includes('shown'), html.slice(0, 40));
+        }
+    });
+
     it("counts the depth of a template's content from the template", () => {
         for (const html of [
             '<p>shown</p>' + '<template>'.repeat(5000),
