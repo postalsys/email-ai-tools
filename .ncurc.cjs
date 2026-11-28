@@ -28,6 +28,10 @@ module.exports = {
         'css-select',
         'css-what',
         // domhandler 6+ is "type": "module"; 5.x is the last CommonJS line
-        'domhandler'
+        'domhandler',
+        // parse5 8+ and parse5-htmlparser2-tree-adapter 8+ are "type": "module" with no CommonJS
+        // build; 7.x is the last line that has one
+        'parse5',
+        'parse5-htmlparser2-tree-adapter'
     ]
 };

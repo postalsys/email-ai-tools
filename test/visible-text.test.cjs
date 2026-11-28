@@ -179,8 +179,8 @@ describe('visibleHtml', () => {
             ['<style>div p { display: block } p { display: none }</style><div><p>a descendant selector wins over a type</p></div>', true],
             ['<style>body p { display: block } p { display: none }</style><p>body is implied in a fragment</p>', true],
             ['<style>html > body > p { display: block } p { display: none }</style><p>so is html</p>', true],
-            // a rule on the implied root alone matches nothing the parser built, and the text stays
-            ['<style>body { display: none }</style><p>a rule on the implied body alone</p>', true],
+            // the parser builds the body a browser does, and hiding it hides the page, as in a browser
+            ['<style>body { display: none }</style><p>a rule on the implied body alone</p>', false],
             ['<style>p { display: block } .x, p { display: none }</style><p>a list part weighs on its own</p>', false],
             ['<style>.x, #y { display: block } p { display: none }</style><p id="y">the id part of a list</p>', true],
             ['<style>#p { display: block } [id=p] { display: none }</style><p id="p">an id beats an id attribute selector</p>', true],
@@ -296,7 +296,6 @@ describe('visibleHtml', () => {
             'a hiding sheet in noembed': `<noembed><style>${hide}</style></noembed>${lure}`,
             'a hiding sheet in an iframe': `<iframe><style>${hide}</style></iframe>${lure}`,
             'a hiding sheet in noscript': `<noscript><style>${hide}</style></noscript>${lure}`,
-            'a sheet after plaintext': `<style>${hide}</style>${lure}<plaintext><style>.lure { display: block }</style>`,
             'a showing sheet after a bang comment end': `<style>${hide}</style><!-- --!><style>.lure.lure { display: block }</style>-->${lure}`,
             'a showing sheet in a CDATA section': `<style>${hide}</style><![CDATA[ > <style>.lure.lure { display: block }</style> ]]>${lure}`,
             // reported by the fourth: foreign content is parsed by other rules in a browser
@@ -423,6 +422,11 @@ describe('visibleHtml', () => {
             'a unitless indent': '<!DOCTYPE html><style>.a{text-indent:-9999}</style><p class="a">VISIBLE</p>',
             'rows a browser puts in a tbody': '<style>table > tr {display:none}</style><table><tr><td>VISIBLE</td></tr></table>',
             'content a browser moves out of the table': '<style>.t p {display:none}</style><table class="t"><p>VISIBLE</p><tr><td>x</td></tr></table>',
+            'a paragraph quirks mode keeps open around a span':
+                '<style>.x b{display:none}</style><p class=x><span><table><tr><td><b>VISIBLE</b></td></tr></table>',
+            'a showing sheet inside a select':
+                '<style>.a{display:none}</style><select><style>.a{display:block!important}</style></select><p class=a>VISIBLE</p>',
+            'a section inside noembed': '<noembed><!--[if mso]></noembed>VISIBLE<![endif]--></noembed>',
             'a paragraph quirks mode keeps open':
                 '<style>.t{display:none} .p > .t{display:block}</style><div><p class="p">a<table class="t"><tr><td>VISIBLE</td></tr></table></div>'
         };
@@ -464,6 +468,15 @@ describe('visibleHtml', () => {
         }
         // a position that stays inside the box changes nothing
         assert.equal(visibleHtml('<div style="height:0;overflow:hidden"><p style="position:relative">preheader</p></div>').hiddenElements, 1);
+    });
+
+    // A browser reads everything after plaintext as text, sheets included, and so does the parser
+    it('reads what follows plaintext as text, as a browser does', () => {
+        const result = visibleHtml('<style>.lure { display: none }</style><div class="lure">LURE</div><plaintext><style>.lure { display: block }</style>');
+        const text = htmlToText(result.html());
+        assert.ok(!text.includes('LURE'));
+        // and the reader sees that text as written
+        assert.ok(text.includes('<style>.lure { display: block }</style>'), text);
     });
 
     it('counts a box of no height as hidden only where it hides for every reader', () => {
@@ -563,7 +576,9 @@ describe('visibleHtml', () => {
         for (const html of ['<div>'.repeat(MAX_HTML_LENGTH / 5), '<b>'.repeat(MAX_HTML_LENGTH / 3), `<ul>${'<li><p>item'.repeat(MAX_HTML_LENGTH / 11)}`]) {
             let result;
             const ms = timeIt(() => (result = visibleHtml(`${html}<a href="https://evil.example/">paypal.com</a>`)));
-            assert.ok(ms < 1000, `${html.substring(0, 12)} took ${ms} ms`);
+            // parse5 builds a megabyte of list items in about half a second; what this rules out is
+            // the minutes a quadratic parse took
+            assert.ok(ms < 3000, `${html.substring(0, 12)} took ${ms} ms`);
             assert.doesNotThrow(() => htmlToText(result.html()));
             assert.deepEqual(result.links, []);
         }

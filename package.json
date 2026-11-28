@@ -93,8 +93,9 @@
         "dom-serializer": "2.0.0",
         "domhandler": "5.0.3",
         "domutils": "3.2.2",
-        "htmlparser2": "10.1.0",
         "libmime": "5.6.5",
+        "parse5": "7.3.0",
+        "parse5-htmlparser2-tree-adapter": "7.1.0",
         "tldts": "7.6.0",
         "undici": "8.13.1"
     },

@@ -1,17 +1,18 @@
-import { DomHandler, Parser } from 'htmlparser2';
-import { Element } from 'domhandler';
+import { parse, parseFragment } from 'parse5';
+import { adapter } from 'parse5-htmlparser2-tree-adapter';
+import type { Htmlparser2TreeAdapterMap } from 'parse5-htmlparser2-tree-adapter';
+import type { ChildNode, Document, Element } from 'domhandler';
 import serialize from 'dom-serializer';
 import { compile } from 'css-select';
 import { parse as parseSelector } from 'css-what';
 import type { AttributeSelector, Selector } from 'css-what';
-import { isTag, isText, isComment, hasChildren, textContent, findAll, findOne, prependChild, removeElement, appendChild, prepend } from 'domutils';
-import { randomBytes } from 'node:crypto';
+import { isTag, isText, isComment, hasChildren, textContent, findAll, findOne, removeElement, prepend, appendChild, prependChild } from 'domutils';
 import { truncate } from './token-estimate.js';
 
-// The node types of the parsed document, as the parser and domutils declare them
-type HtmlDocument = DomHandler['root'];
-type HtmlNode = HtmlDocument['children'][number];
-type HtmlElement = ReturnType<typeof findAll>[number];
+// The node types of the parsed document
+type HtmlDocument = Document;
+type HtmlNode = ChildNode;
+type HtmlElement = Element;
 
 /** A link of the message: its target and the text a reader takes as its destination */
 export interface MessageLink {
@@ -36,13 +37,10 @@ export interface VisibleHtml {
 // as it looks to the person it was sent to. The links are collected before anything is removed,
 // because the checks run on them must see every link the message carries, hidden or not
 
-// Elements a browser reads as raw text, or as markup depending on whether scripts run, where the
-// parser here builds elements: a style element inside one is text to a mail client and a sheet
-// here, or the other way round. A sheet in one makes the sheets unreadable (see gatherStyle())
-const RAW_TEXT_IN_BROWSER = new Set(['noframes', 'noembed', 'iframe', 'plaintext', 'noscript', 'xmp', 'textarea', 'title']);
-
-// Elements whose content is never rendered as text
-const HIDDEN_TAGS = new Set(['script', 'style', 'template', 'title', 'iframe', 'object', 'embed']);
+// Elements whose content is never rendered as text. Noembed and noframes are shown only by browsers
+// that support neither embeds nor frames, which no mail client is, and their content is written out
+// raw, where the converter's own parser would read it as markup
+const HIDDEN_TAGS = new Set(['script', 'style', 'template', 'title', 'iframe', 'object', 'embed', 'noembed', 'noframes']);
 
 // Everything here runs synchronously in the process that called it, so how much of a message is
 // read has to be this library's decision rather than the sender's. The HTML is cut before it is
@@ -57,12 +55,16 @@ const MAX_STYLE_LENGTH = 128 * 1024;
 const MAX_HIDING_RULES = 100;
 const MAX_SELECTOR_LENGTH = 512;
 
-// How deep elements may nest before the rest of the document is left out. The parser's work grows
-// with the square of the depth and every walk over the document recurses: a megabyte of nothing but
-// opening tags took the parser and the link scan more than ten seconds, and then overflowed the
-// stack. Real mail nests a few dozen levels, a layout of tables in tables a hundred or two. The
+// How deep elements may nest before the rest of the document is left out. The parser's scope checks
+// scan the open elements, so its work grows with the square of the depth (two hundred thousand
+// nested divs took five minutes), and every walk over the document recurses. Real mail nests a few dozen levels, a layout of tables in tables a hundred or two. The
 // HTML to text converter reads no deeper than this either, so nothing it would have shown is lost
 const MAX_NESTING = 500;
+
+// How many Outlook-only sections are parsed into place. Each is a parse of its own, a fraction of a
+// millisecond for the few a message has; past this many the rest stay comments, as every client but
+// Outlook reads them
+const MAX_SECTIONS = 1000;
 
 // The work the hiding rules may cost, as tests of a selector against an element, a descendant
 // combinator counting once for every level it may have to climb. Ten million such tests take about
@@ -78,17 +80,11 @@ const ALWAYS_MIN_WIDTH = 320;
 const ALWAYS_MAX_WIDTH = 4000;
 
 // The start of an Outlook conditional comment's text, "[if mso]>", "[if gte mso 9]>" and the like.
-// The condition is bounded, and holds no markup or quotes: a "<!--" inside a title or an attribute
-// value is no comment to a browser, and one whose condition reaches across a tag or a quote is
-// that, not an Outlook section to unwrap
+// The condition is bounded and holds no markup or quotes, which no real condition does
 const CONDITIONAL_OPEN = /^\[if [^\]<>"']{0,200}\]>/i;
 // What is left of a downlevel-revealed opener, "<!--[if !mso]><!-->" or "<!--[if !mso]><!-- -->"
 const REVEALED_OPEN_REST = /^<!(?:--\s*)?$/;
 const CONDITIONAL_CLOSE = '<![endif]';
-
-// The element an Outlook-only section is parsed in place of, marked with a nonce for each message
-const SECTION_TAG = 'ee-conditional-section';
-const SECTION_ATTRIBUTE = 'data-ee-section';
 
 // Characters that take no space on screen: zero-width joiners and spaces, soft hyphens, the
 // bidirectional controls and the word joiner. Removing them changes nothing the reader sees and
@@ -455,20 +451,13 @@ const MATCHABLE_TOKENS = new Set(['tag', 'universal', 'attribute', 'descendant',
 // A class or id selector, which css-what marks for case-insensitive matching in quirks mode
 const isQuirksName = (token: Selector): token is AttributeSelector => token.type === 'attribute' && token.ignoreCase === 'quirks';
 
-// Table parts, whose place in the tree the parser here and a browser decide differently: a browser
-// adds a tbody around rows the markup left without one, moves content that is not a table part out
-// in front of the table, and in quirks mode keeps a paragraph open around a table. The tree is
-// brought in line for the first and checked for the others (see normalizeTables()), and a selector
-// that names a table part is not matched at all
-const TABLE_TAGS = new Set(['table', 'thead', 'tbody', 'tfoot', 'tr', 'td', 'th', 'caption', 'colgroup', 'col']);
-
 const isRoot = (token: Selector | undefined): boolean => !!token && token.type === 'tag' && (token.name === 'html' || token.name === 'body');
 
 /**
  * The selector as the matcher reads it, or null for one it cannot match as a mail client does: the
  * same parse decides what is allowed, what it costs and what is compiled, so the three cannot
- * disagree. "html > ..." and "body > ..." are refused too: the parser builds neither around a
- * fragment, so what is a child of the root there cannot be told
+ * disagree. "html > ..." and "body > ..." are refused too: a webmail shows the message inside a
+ * page of its own, where the message's root and body are not the page's
  */
 function matchableSelector(selector: string): Selector[][] | null {
     if (selector.length > MAX_SELECTOR_LENGTH) {
@@ -481,8 +470,7 @@ function matchableSelector(selector: string): Selector[][] | null {
         return null;
     }
     const matchable = (part: Selector[]): boolean =>
-        part.every(token => MATCHABLE_TOKENS.has(token.type) && !(token.type === 'tag' && TABLE_TAGS.has(token.name))) &&
-        !part.some((token, i) => isRoot(token) && part[i + 1]?.type === 'child');
+        part.every(token => MATCHABLE_TOKENS.has(token.type)) && !part.some((token, i) => isRoot(token) && part[i + 1]?.type === 'child');
     return parsed.every(matchable) ? parsed : null;
 }
 
@@ -512,20 +500,6 @@ function specificity(part: Selector[]): number {
         }
     }
     return value;
-}
-
-/**
- * A part without a leading "html" or "body" before a descendant combinator. A browser builds both
- * around any fragment, the parser builds only what the message wrote, so "body p" would match
- * nothing in a message without a body element where a mail client matches every paragraph. Before
- * a descendant combinator the two match the same elements anywhere in the document
- */
-function withoutImpliedRoot(part: Selector[]): Selector[] {
-    let start = 0;
-    while (start + 2 < part.length && isRoot(part[start]) && part[start + 1].type === 'descendant') {
-        start += 2;
-    }
-    return start ? part.slice(start) : part;
 }
 
 /** One part of a rule's selector list, ready to be tested against an element */
@@ -572,8 +546,8 @@ function readStyle(parsed: ParsedDocument): StyleTrust {
     if (
         // the document was cut short, by the length or the nesting limit, so a sheet may follow unread
         parsed.truncated ||
-        // something the parser flagged: a linked sheet, an escape in a style attribute, a parser
-        // differential, a table a browser builds otherwise
+        // something the walk flagged: a linked sheet, an escape in a style attribute, foreign content,
+        // a sheet that depends on scripting, a table quirks mode keeps in a paragraph
         parsed.unreadableStyle ||
         // a sheet one client applies and another does not: in a conditional comment, or for some media
         parsed.conditionalStyle.some(mentionsHiding) ||
@@ -596,10 +570,10 @@ function readStyle(parsed: ParsedDocument): StyleTrust {
             return unread(parsed);
         }
         // a class or id that a quirks-mode client matches whatever the case and a standards-mode one
-        // does not, where the two could disagree: a document without a doctype is in quirks mode
-        // when a client shows it as its own page, and in the standards mode of the page around it
-        // when a webmail shows it inline
-        const caseMatters = (token: Selector): boolean => isQuirksName(token) && (parsed.mixedCaseNames || /[A-Z]/.test(token.value));
+        // does not, where the two could disagree: a document in quirks mode is in that mode when a
+        // client shows it as its own page, and in the standards mode of the page around it when a
+        // webmail shows it inline
+        const caseMatters = (token: Selector): boolean => parsed.quirks && isQuirksName(token) && (parsed.mixedCaseNames || /[A-Z]/.test(token.value));
         if (matchable.some(part => part.some(caseMatters))) {
             return unread(parsed);
         }
@@ -609,8 +583,7 @@ function readStyle(parsed: ParsedDocument): StyleTrust {
             return unread(parsed);
         }
         for (const part of matchable) {
-            // weighed as written, matched without the root the parser did not build
-            rules.push({ test: compile([withoutImpliedRoot(part)]), declarations, specificity: specificity(part), order });
+            rules.push({ test: compile([part]), declarations, specificity: specificity(part), order });
         }
     }
     return { rules: rules.sort((a, b) => a.specificity - b.specificity || a.order - b.order), inline: true, hiddenAttribute: true };
@@ -623,14 +596,18 @@ interface ParsedDocument {
     elements: number;
     /** How deep the deepest of them sits */
     maxDepth: number;
-    /** The text of the style elements every mail client applies, joined */
+    /** The style elements every mail client applies */
+    sheets: HtmlElement[];
+    /** Their text, joined */
     css: string;
     /** The text of the style that only some clients apply: in a conditional comment, or for some media */
     conditionalStyle: string[];
-    /** Whether something applies style that cannot be read here (see NestingLimitHandler) */
+    /** Whether something applies style that cannot be read here (see gather()) */
     unreadableStyle: boolean;
     /** Whether a class or id attribute holds an uppercase letter (see readStyle()) */
     mixedCaseNames: boolean;
+    /** Whether the document is in quirks or limited-quirks mode, by its doctype */
+    quirks: boolean;
     /** Whether a style sheet is loaded from elsewhere */
     externalStyle: boolean;
     /** Whether a style attribute holds an escape */
@@ -639,369 +616,278 @@ interface ParsedDocument {
     truncated: boolean;
 }
 
-// Builds the document as the parser reads it and stops reading once an element opens deeper than
-// MAX_NESTING: the parser stack, and with it the cost of every element that follows, stays bounded.
-// What was read until then is kept, the rest is left out the way text past the length limit is.
-// The count follows the parser's own events, which close the elements it closes on its own too. The
-// handler also gathers what the hiding rules need to know, so that takes no walk of its own
-class NestingLimitHandler extends DomHandler {
-    elements = 0;
-    maxDepth = 0;
-    sheets: HtmlElement[] = [];
-    /** The style elements for some readers only (a media attribute that does not hold for all) */
-    conditionalSheets: HtmlElement[] = [];
-    /** Something applies styles that cannot be read here */
-    unreadableStyle = false;
-    /** A class or id attribute holds an uppercase letter */
-    mixedCaseNames = false;
-    /** A style sheet is loaded from elsewhere */
-    externalStyle = false;
-    /** A style attribute holds an escape */
-    escapedInline = false;
-    /** The parser stopped before the end of the document */
+class NestingLimit extends Error {}
+
+// The levels a document puts above the message's own elements: the root and the body
+const ROOT_DEPTH = 2;
+
+/**
+ * Builds the tree through parse5, the HTML parser browsers follow, so a selector sees the parents a
+ * mail client gives an element: the paragraphs it closes, the tbody it adds, the content it moves out
+ * of a table, the text it reads raw. The build stops once an element would sit deeper than
+ * MAX_NESTING; what was built until then is kept, the rest is left out the way text past the
+ * length limit is
+ */
+class TreeBuilder {
+    /** The depth of each node, the document at 0 */
+    readonly depths = new WeakMap<object, number>();
     stopped = false;
-    /** The tables, for normalizeTables() */
-    tables: HtmlElement[] = [];
-    private reader!: Parser;
-    // whether the parser last closed a paragraph on its own, before the next element opened
-    private closedParagraph = false;
+    private fragmentDepth = 0;
+    private readonly treeAdapter: typeof adapter;
 
-    override onparserinit(parser: Parser): void {
-        super.onparserinit(parser);
-        this.reader = parser;
-    }
-
-    override onopentag(name: string, attribs: Record<string, string>): void {
-        super.onopentag(name, attribs);
-        // the stack starts with the document itself
-        const depth = this.tagStack.length - 1;
-        this.elements++;
-        this.maxDepth = Math.max(this.maxDepth, depth);
-        this.gatherStyle(name, attribs);
-        if (name === 'table') {
-            this.tables.push(this.tagStack[this.tagStack.length - 1] as HtmlElement);
-            if (this.closedParagraph) {
-                // a quirks-mode browser keeps the paragraph open around the table, where the parser
-                // here closes it as a standards-mode one does
-                this.unreadableStyle = true;
+    constructor() {
+        const place = (parent: object, child: object): void => {
+            const depth = (this.depths.get(parent) ?? 0) + 1;
+            if (depth > MAX_NESTING + ROOT_DEPTH) {
+                throw new NestingLimit();
             }
-        }
-        this.closedParagraph = false;
-        if (depth > MAX_NESTING) {
-            this.stopped = true;
-            this.reader.pause();
-        }
-    }
-
-    override onclosetag(name?: string, implied?: boolean): void {
-        this.closedParagraph = !!implied && name === 'p';
-        super.onclosetag();
-    }
-
-    // A browser ends a comment at "--!>" and a CDATA section, which HTML has not, at the first ">",
-    // where the parser here reads on to "-->" and "]]>": a style element between the two ends is a
-    // sheet to a mail client and comment text here
-    override oncomment(data: string): void {
-        super.oncomment(data);
-        if (data.includes('--!>') || (data.startsWith('[CDATA[') && data.includes('>'))) {
-            this.unreadableStyle = true;
-        }
-    }
-
-    private gatherStyle(name: string, attribs: Record<string, string>): void {
-        // a class or id a quirks-mode document matches whatever the case, a standards-mode one not
-        if (!this.mixedCaseNames && (/[A-Z]/.test(attribs.class || '') || /[A-Z]/.test(attribs.id || ''))) {
-            this.mixedCaseNames = true;
-        }
-        // an escaped property name in a style attribute is one no check here decodes
-        if (attribs.style && attribs.style.includes('\\')) {
-            this.unreadableStyle = true;
-            this.escapedInline = true;
-        }
-        if (name === 'link' && /\bstylesheet\b/i.test(attribs.rel || '')) {
-            // a sheet loaded from elsewhere holds rules nothing here reads
-            this.unreadableStyle = true;
-            this.externalStyle = true;
-        }
-        if (name === 'plaintext') {
-            // a browser reads everything after it as text, sheets included
-            this.unreadableStyle = true;
-        }
-        if (name === 'svg' || name === 'math') {
-            // a browser parses foreign content by other rules than the parser here: a style element
-            // in MathML is no sheet, one in SVG decodes entities and comments, and title or script
-            // in SVG hold markup rather than text
-            this.unreadableStyle = true;
-        }
-        if (name !== 'style' || (attribs.type && attribs.type.trim().toLowerCase() !== 'text/css')) {
-            // a browser applies no sheet of another type
-            return;
-        }
-        const sheet = this.tagStack[this.tagStack.length - 1] as HtmlElement;
-        const ancestors = this.tagStack.slice(1, -1) as HtmlElement[];
-        if (ancestors.some(element => element.name === 'template')) {
-            // never rendered, so never applied
-            return;
-        }
-        if (ancestors.some(element => RAW_TEXT_IN_BROWSER.has(element.name))) {
-            this.unreadableStyle = true;
-            return;
-        }
-        if (attribs.media && !isUnconditionalQuery(attribs.media)) {
-            // applied to some readers only, which counts once its text is known (readStyle())
-            this.conditionalSheets.push(sheet);
-            return;
-        }
-        this.sheets.push(sheet);
-    }
-}
-
-/**
- * Where each comment ends, found the way a browser finds it: at the first "-->" or "--!>", with
- * "<!-->" and "<!--->" empty comments and one that never ends running to the end. The two endings
- * are searched for once each and reused while they lie ahead, so the scan stays linear however many
- * comments there are
- */
-class CommentScanner {
-    private readonly html: string;
-    // where each ending was last found: undefined before the first search, -1 when there is none left
-    private dash: number | undefined;
-    private bang: number | undefined;
-
-    constructor(html: string) {
-        this.html = html;
-    }
-
-    private next(token: string, cached: number | undefined, from: number): number {
-        return cached !== undefined && (cached < 0 || cached >= from) ? cached : this.html.indexOf(token, from);
-    }
-
-    /** The comment opening at `start` ("<!--"): where its text starts and ends, and where it ends */
-    comment(start: number): { dataStart: number; dataEnd: number; end: number } {
-        const dataStart = start + 4;
-        for (const empty of ['>', '->']) {
-            if (this.html.startsWith(empty, dataStart)) {
-                return { dataStart, dataEnd: dataStart, end: dataStart + empty.length };
-            }
-        }
-        const dash = (this.dash = this.next('-->', this.dash, dataStart));
-        const bang = (this.bang = this.next('--!>', this.bang, dataStart));
-        if (bang >= 0 && (dash < 0 || bang < dash)) {
-            return { dataStart, dataEnd: bang, end: bang + 4 };
-        }
-        if (dash >= 0) {
-            return { dataStart, dataEnd: dash, end: dash + 3 };
-        }
-        return { dataStart, dataEnd: this.html.length, end: this.html.length };
-    }
-}
-
-/**
- * Reads Outlook's conditional comments as the clients that show the message do, and collects the
- * parts only some of them apply:
- * - "<!--[if mso]>...<![endif]-->" is one comment to every client but Outlook for Windows, which
- *   shows what it wraps. That content is kept, as it always was, so Outlook-only text is read too
- * - "<!--[if !mso]><!-->...<!--<![endif]-->" is two comments around content every client but
- *   Outlook shows. The two comments stay comments and the content stays where it is
- * - every other comment is left for the parser, ended where a browser ends it
- * Removing the markers piece by piece used to leave a bare "<!--" behind the revealed closer, which
- * the parser read as a comment running over the rest of the message: the pattern email builders
- * write in every message, and all of it past the first such section was left out
- *
- * @returns The HTML, and the text of each conditional section that holds a style element: Outlook
- *     applies such a sheet and the other clients do not, or the other way round
- */
-function stripConditionalComments(html: string, nonce: string | null): { html: string; styled: string[]; sections: string[] } {
-    const scanner = new CommentScanner(html);
-    const styled: string[] = [];
-    const sections: string[] = [];
-    const collect = (section: string): void => {
-        if (/<style[\s>]/i.test(section)) {
-            styled.push(section);
-        }
-    };
-    let output = '';
-    let from = 0;
-    let revealed = -1;
-    for (let start = html.indexOf('<!--'); start >= 0; start = html.indexOf('<!--', from)) {
-        const { dataStart, dataEnd, end } = scanner.comment(start);
-        const data = html.substring(dataStart, dataEnd);
-        const open = CONDITIONAL_OPEN.exec(data);
-        const rest = open ? data.substring(open[0].length) : '';
-        const closed = open && rest.toLowerCase().endsWith(CONDITIONAL_CLOSE);
-        const content = closed ? rest.substring(0, rest.length - CONDITIONAL_CLOSE.length) : '';
-        if (closed) {
-            collect(content);
-        } else if (open && REVEALED_OPEN_REST.test(rest)) {
-            revealed = end;
-        } else if (data.toLowerCase() === CONDITIONAL_CLOSE && revealed >= 0) {
-            collect(html.substring(revealed, start));
-            revealed = -1;
-        } else if (open && end === html.length) {
-            // one that never closes is a comment to the end everywhere but in Outlook
-            collect(rest);
-        }
-        // Outlook-only content is kept, unless it opens a comment of its own: a browser ended the
-        // section at its first "-->", but unwrapped, that "<!--" would start a comment running over
-        // what follows. It is parsed on its own and put in place of a marker element afterwards
-        // (see placeSections()), so what it opens and leaves open (a style element, a hidden div,
-        // a quote) ends with it rather than taking in text every client shows. Anything else is a
-        // comment to every client, written so the parser ends it where a browser does: the parser
-        // here reads on past "--!>"
-        if (nonce !== null && closed && !content.includes('<!--')) {
-            output += `${html.substring(from, start)}<${SECTION_TAG} ${SECTION_ATTRIBUTE}="${nonce}-${sections.length}"></${SECTION_TAG}>`;
-            sections.push(content);
-        } else {
-            output += `${html.substring(from, start)}<!--${data}-->`;
-        }
-        from = end;
-    }
-    if (revealed >= 0) {
-        collect(html.substring(revealed));
-    }
-    return { html: output + html.substring(from), styled, sections };
-}
-
-// What each part of a table may hold as a browser builds it. Anything else, text included, a
-// browser moves out in front of the table
-const TABLE_CONTENT: Record<string, Set<string>> = {
-    table: new Set(['caption', 'colgroup', 'thead', 'tbody', 'tfoot', 'tr', 'script', 'style', 'template']),
-    thead: new Set(['tr', 'script', 'style', 'template']),
-    tbody: new Set(['tr', 'script', 'style', 'template']),
-    tfoot: new Set(['tr', 'script', 'style', 'template']),
-    tr: new Set(['td', 'th', 'script', 'style', 'template'])
-};
-
-/**
- * Builds the tables as a browser does where the parser here builds them otherwise: rows written
- * straight into a table get the tbody a browser puts around them, and content that is not a table
- * part (a paragraph, text) moves out in front of the table, so a selector sees the same parents and
- * the text converter, which reads only cells, reads it as the reader sees it. The moves are the
- * plain cases of the browser's rules, not all of them, so a table that needed one leaves the sheets
- * unread (see readStyle())
- *
- * @returns Whether a table held content a browser moves
- */
-function normalizeTables(tables: HtmlElement[]): boolean {
-    let moved = false;
-    for (const table of tables) {
-        let body: Element | null = null;
-        for (const child of [...table.children]) {
-            if (isTag(child) && child.name === 'tr') {
-                if (!body) {
-                    body = new Element('tbody', {});
-                    prepend(child, body);
-                }
-                // moves it out of the table, siblings and parent kept right
-                appendChild(body, child);
-            } else if (isTag(child) || (isText(child) && /\S/.test(child.data))) {
-                body = null;
-            }
-        }
-
-        const misplaced: HtmlNode[] = [];
-        const collect = (part: HtmlElement): void => {
-            const allowed = TABLE_CONTENT[part.name];
-            for (const child of part.children) {
-                if ((isText(child) && /\S/.test(child.data)) || (isTag(child) && !allowed.has(child.name))) {
-                    misplaced.push(child);
-                } else if (isTag(child) && TABLE_CONTENT[child.name]) {
-                    collect(child);
-                }
+            this.depths.set(child, depth);
+        };
+        this.treeAdapter = {
+            ...adapter,
+            createDocumentFragment: () => {
+                const fragment = adapter.createDocumentFragment();
+                this.depths.set(fragment, this.fragmentDepth);
+                return fragment;
+            },
+            appendChild: (parent, child) => {
+                place(parent, child);
+                adapter.appendChild(parent, child);
+            },
+            insertBefore: (parent, child, reference) => {
+                place(parent, child);
+                adapter.insertBefore(parent, child, reference);
             }
         };
-        collect(table);
-        for (const node of misplaced) {
-            // in front of the table, in the order they were written
-            removeElement(node);
-            prepend(table, node);
-            moved = true;
+    }
+
+    document(html: string): HtmlDocument {
+        let document: HtmlDocument | null = null;
+        const treeAdapter = {
+            ...this.treeAdapter,
+            createDocument: (): HtmlDocument => (document = adapter.createDocument())
+        };
+        this.build(() => parse<Htmlparser2TreeAdapterMap>(html, { treeAdapter, scriptingEnabled: false }));
+        return document!;
+    }
+
+    /** Parses HTML as the content of `context`, as a browser would read it there */
+    fragment(context: HtmlElement, html: string): HtmlNode[] {
+        let fragment: HtmlDocument | null = null;
+        this.fragmentDepth = this.depths.get(context) ?? ROOT_DEPTH;
+        const treeAdapter = {
+            ...this.treeAdapter,
+            createDocumentFragment: (): HtmlDocument => {
+                fragment = this.treeAdapter.createDocumentFragment();
+                return fragment;
+            }
+        };
+        this.build(() => parseFragment<Htmlparser2TreeAdapterMap>(context, html, { treeAdapter, scriptingEnabled: false }));
+        return fragment ? [...(fragment as HtmlDocument).children] : [];
+    }
+
+    private build(run: () => unknown): void {
+        try {
+            run();
+        } catch (err) {
+            if (!(err instanceof NestingLimit)) {
+                throw err;
+            }
+            this.stopped = true;
         }
     }
-    return moved;
 }
 
-function parse(markup: string): NestingLimitHandler {
-    const handler = new NestingLimitHandler();
-    new Parser(handler).end(markup);
-    if (normalizeTables(handler.tables)) {
-        handler.unreadableStyle = true;
-    }
-    return handler;
-}
+// Mail clients run no scripts, so a noscript element's content is markup to them. A page around a
+// message may run them, and to it the content is text: a sheet in one is read by some and not others
+const SCRIPTING_DEPENDENT = 'noscript';
 
 /**
- * Puts each Outlook-only section in place of its marker, parsed on its own. Its sheets apply in
- * Outlook only, so they join the style some clients apply; whatever else it found counts as the
- * document's own
+ * Walks the document once, in document order, without recursing: puts each Outlook-only
+ * conditional section in place, parsed as a browser would read it where the comment sits, and
+ * gathers what the hiding rules need to know
  *
- * @returns The text of the sections' sheets, or null when a marker is not where an element is: the
- *     scanner took a "<!--" for a comment where the parser read it as part of an attribute value or
- *     of a style or title element, and the marker there would be read as markup that is not the
- *     message's (its quotes end an attribute value early, and what follows becomes elements)
+ * - "<!--[if mso]>...<![endif]-->" is one comment to every client but Outlook for Windows, which
+ *   shows what it wraps. That content is kept, so Outlook-only text is read too, and its sheets
+ *   count as the style some clients apply
+ * - "<!--[if !mso]><!-->...<!--<![endif]-->" is two comments around content every client but
+ *   Outlook shows; its sheets count as the style some clients apply
+ * - the comments are the parser's own, so a "<!--" inside an attribute value or a raw text element,
+ *   which is no comment to a browser, is never taken for one
  */
-function placeSections(handler: NestingLimitHandler, sections: string[], nonce: string): string[] | null {
-    const conditional: string[] = [];
-    if (!sections.length) {
-        // most messages: no marker was written, and the random nonce matches none the message wrote
-        return conditional;
-    }
-    // a marker the message wrote itself carries no nonce
-    const markers = findAll(node => node.name === SECTION_TAG && (node.attribs[SECTION_ATTRIBUTE] || '').startsWith(`${nonce}-`), handler.root.children);
-    if (markers.length !== sections.length) {
-        return null;
-    }
-    for (const marker of markers) {
-        const section = parse(sections[Number(marker.attribs[SECTION_ATTRIBUTE].substring(nonce.length + 1))] || '');
-        conditional.push(...section.sheets.concat(section.conditionalSheets).map(sheet => textContent(sheet)));
-        handler.elements += section.elements;
-        // an upper bound, for the cost estimate of the hiding rules
-        handler.maxDepth += section.maxDepth;
-        handler.unreadableStyle = handler.unreadableStyle || section.unreadableStyle;
-        handler.mixedCaseNames = handler.mixedCaseNames || section.mixedCaseNames;
-        handler.externalStyle = handler.externalStyle || section.externalStyle;
-        handler.escapedInline = handler.escapedInline || section.escapedInline;
-        handler.stopped = handler.stopped || section.stopped;
-        for (const node of [...section.root.children]) {
-            prepend(marker, node);
+/** What gather() finds: the parse, less the document and the joined sheet text */
+type Gathered = Omit<ParsedDocument, 'document' | 'truncated' | 'css'>;
+
+function gather(document: HtmlDocument, builder: TreeBuilder): Gathered {
+    const found: Gathered = {
+        elements: 0,
+        maxDepth: 0,
+        sheets: [],
+        conditionalStyle: [],
+        unreadableStyle: false,
+        mixedCaseNames: false,
+        externalStyle: false,
+        escapedInline: false,
+        quirks: !!document['x-mode'] && document['x-mode'] !== 'no-quirks'
+    };
+    const outlookOnly = new WeakSet<HtmlNode>();
+    let revealed = false;
+    let sections = 0;
+    const pending: HtmlNode[] = [...document.children].reverse();
+    while (pending.length) {
+        const node = pending.pop()!;
+        if (node.parent && outlookOnly.has(node.parent)) {
+            outlookOnly.add(node);
         }
-        removeElement(marker);
+        if (isComment(node)) {
+            const open = CONDITIONAL_OPEN.exec(node.data);
+            const rest = open ? node.data.substring(open[0].length) : '';
+            if (open && rest.toLowerCase().endsWith(CONDITIONAL_CLOSE) && sections++ < MAX_SECTIONS) {
+                const placed = placeSection(node, rest.substring(0, rest.length - CONDITIONAL_CLOSE.length), document, builder);
+                for (const child of placed) {
+                    outlookOnly.add(child);
+                }
+                pending.push(...placed.reverse());
+            } else if (open && REVEALED_OPEN_REST.test(rest)) {
+                revealed = true;
+            } else if (node.data.toLowerCase() === CONDITIONAL_CLOSE) {
+                revealed = false;
+            } else if (open && /<style[\s>]/i.test(rest)) {
+                // a section that never closed, or one outside the body: Outlook may apply its sheets
+                found.conditionalStyle.push(rest);
+            }
+            continue;
+        }
+        if (!isTag(node)) {
+            continue;
+        }
+        found.elements++;
+        found.maxDepth = Math.max(found.maxDepth, builder.depths.get(node) ?? 0);
+        const attribs = node.attribs;
+        if (!found.mixedCaseNames && (/[A-Z]/.test(attribs.class || '') || /[A-Z]/.test(attribs.id || ''))) {
+            // a class or id a quirks-mode document matches whatever the case, a standards-mode one not
+            found.mixedCaseNames = true;
+        }
+        if (attribs.style && attribs.style.includes('\\')) {
+            // an escaped property name in a style attribute is one no check here decodes
+            found.unreadableStyle = found.escapedInline = true;
+        }
+        if (node.name === 'link' && /\bstylesheet\b/i.test(attribs.rel || '')) {
+            // a sheet loaded from elsewhere holds rules nothing here reads
+            found.unreadableStyle = found.externalStyle = true;
+        }
+        if (node.name === 'svg' || node.name === 'math') {
+            // foreign content: a style element in MathML is no sheet, one in SVG reads entities
+            found.unreadableStyle = true;
+        }
+        if (node.name === 'table' && found.quirks && insideParagraph(node)) {
+            // quirks mode keeps a paragraph open around a table, the page around a webmail message
+            // closes it, so the table and what it holds have other ancestors there
+            found.unreadableStyle = true;
+        }
+        if (node.name === 'style') {
+            gatherSheet(node, found, revealed || outlookOnly.has(node));
+        }
+        if (node.name === 'select' && node.children.some(child => isText(child) && mentionsHiding(child.data))) {
+            // a browser that parses select content anew (Chromium's customizable select) builds a
+            // style element there, where the parser here keeps its text
+            found.unreadableStyle = true;
+        }
+        if (node.name === 'plaintext') {
+            // its content is text the reader sees as written; as a pre it is written out escaped, so
+            // the converter does not read it as markup again
+            node.name = 'pre';
+        }
+        if (node.name !== 'template') {
+            // a template's content is never rendered, its sheets included
+            pending.push(...[...node.children].reverse());
+        }
     }
-    return conditional;
+    return found;
+}
+
+// Whether a paragraph holds the element, looking no further out than the nearest table cell, where a
+// paragraph outside does not reach in
+function insideParagraph(element: HtmlElement): boolean {
+    for (let ancestor = element.parent; ancestor && isTag(ancestor); ancestor = ancestor.parent) {
+        if (ancestor.name === 'p') {
+            return true;
+        }
+        if (ancestor.name === 'td' || ancestor.name === 'th' || ancestor.name === 'caption') {
+            return false;
+        }
+    }
+    return false;
 }
 
 /**
- * Parses the message with its Outlook-only sections put in place. When a section's marker did not
- * land as an element (see placeSections()), the message is parsed again with every section left as
- * the comment it was written as, so it tokenizes byte for byte as a browser reads it; Outlook-only
- * text is then not read, which no other client shows either
+ * Puts an Outlook-only section in place of its comment, parsed as a browser reads content there. A
+ * comment the parser kept outside the body, before the root or between the head and the body, holds
+ * content Outlook shows at the start of the body, or at its end when the comment came after it
+ *
+ * @returns The nodes put in place
  */
-function parseWithSections(source: string): { handler: NestingLimitHandler; conditional: string[] } {
-    const nonce = randomBytes(8).toString('hex');
-    const unwrapped = stripConditionalComments(source, nonce);
-    const handler = parse(unwrapped.html);
-    const placed = placeSections(handler, unwrapped.sections, nonce);
-    if (placed) {
-        return { handler, conditional: unwrapped.styled.concat(placed) };
+function placeSection(comment: HtmlNode, content: string, document: HtmlDocument, builder: TreeBuilder): HtmlNode[] {
+    const parent = comment.parent;
+    const body = findOne(node => node.name === 'body', document.children);
+    if (parent && isTag(parent) && parent.name !== 'html') {
+        const placed = builder.fragment(parent, content);
+        for (const child of placed) {
+            prepend(comment, child);
+        }
+        removeElement(comment);
+        return placed;
     }
-    const kept = stripConditionalComments(source, null);
-    return { handler: parse(kept.html), conditional: kept.styled };
+    const siblings = parent ? parent.children : [];
+    const beforeBody = siblings.indexOf(comment) < siblings.findIndex(node => isTag(node) && (node.name === 'body' || node.name === 'html'));
+    removeElement(comment);
+    if (!body) {
+        return [];
+    }
+    const placed = builder.fragment(body, content);
+    if (beforeBody) {
+        for (const child of [...placed].reverse()) {
+            prependChild(body, child);
+        }
+    } else {
+        for (const child of placed) {
+            appendChild(body, child);
+        }
+    }
+    return placed;
+}
+
+function gatherSheet(sheet: HtmlElement, found: Gathered, someClients: boolean): void {
+    const type = (sheet.attribs.type || '').trim().toLowerCase();
+    if (type && type !== 'text/css') {
+        // a browser applies no sheet of another type
+        return;
+    }
+    let ancestor = sheet.parent;
+    while (ancestor && isTag(ancestor)) {
+        if (ancestor.name === SCRIPTING_DEPENDENT) {
+            found.unreadableStyle = true;
+        }
+        ancestor = ancestor.parent;
+    }
+    if (someClients || (sheet.attribs.media && !isUnconditionalQuery(sheet.attribs.media))) {
+        found.conditionalStyle.push(textContent(sheet));
+        return;
+    }
+    found.sheets.push(sheet);
 }
 
 function parseDocument(html: string): ParsedDocument {
     const source = truncate(html, MAX_HTML_LENGTH);
-    const { handler, conditional } = parseWithSections(source);
+    const builder = new TreeBuilder();
+    const document = builder.document(source);
+    const found = gather(document, builder);
     return {
-        document: handler.root,
-        elements: handler.elements,
-        maxDepth: handler.maxDepth,
-        css: handler.sheets.map(sheet => textContent(sheet)).join('\n'),
-        conditionalStyle: conditional.concat(handler.conditionalSheets.map(sheet => textContent(sheet))),
-        unreadableStyle: handler.unreadableStyle,
-        mixedCaseNames: handler.mixedCaseNames,
-        externalStyle: handler.externalStyle,
-        escapedInline: handler.escapedInline,
-        truncated: handler.stopped || source.length !== String(html ?? '').length
+        document,
+        ...found,
+        css: found.sheets.map(sheet => textContent(sheet)).join('\n'),
+        // the document was cut short, by the nesting limit (in a section too) or the length limit
+        truncated: builder.stopped || source.length !== String(html ?? '').length
     };
 }
 
@@ -1185,24 +1071,6 @@ function collectLinks(document: HtmlDocument): MessageLink[] {
     return targets.map(node => ({ href: node.attribs.href || node.attribs.action, text: linkText(node) }));
 }
 
-// A browser shows flow content a message put inside <head>, the converter reads only <body>:
-// what is left of the head after the metadata went moves to the front of the body
-function surfaceHead(document: HtmlDocument): void {
-    const head = findOne(node => node.name === 'head', document.children);
-    if (!head) {
-        return;
-    }
-    const body = findOne(node => node.name === 'body', document.children);
-    if (!body) {
-        head.name = 'div';
-        return;
-    }
-    for (const child of head.children.slice().reverse()) {
-        prependChild(body, child);
-    }
-    removeElement(head);
-}
-
 /**
  * Parses an HTML message once: every link it carries, for the checks, and the document as the
  * reader sees it, for the model
@@ -1214,8 +1082,15 @@ function visibleHtml(html: string): VisibleHtml {
     // the rules are read before the style elements go with everything else that is not rendered
     const walk = new Walk(readStyle(parsed));
     stripHidden(document, walk);
-    surfaceHead(document);
-    return { links, hiddenElements: walk.hiddenElements, invisibleCharacters: walk.invisibleCharacters, html: () => serialize(document) };
+    // the parser builds a head and a body around any message, and moves what a browser shows out of
+    // the head; the converter reads the body
+    const body = findOne(node => node.name === 'body', document.children);
+    return {
+        links,
+        hiddenElements: walk.hiddenElements,
+        invisibleCharacters: walk.invisibleCharacters,
+        html: () => serialize(body ? body.children : document.children)
+    };
 }
 
 /**
