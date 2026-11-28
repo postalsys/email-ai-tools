@@ -56,8 +56,17 @@ which dependencies this library may use.
   containers, comments a browser ends at `--!>` or a CDATA `>`). Conditional comments
   are read by a comment scanner that ends comments as a browser does; the old marker
   regex left a bare `<!--` after every downlevel-revealed section and dropped the rest
-  of the message. Check a change here against Chromium with JavaScript off. Inherited hiding (visibility, font size, text indent) keeps an
-  element when something inside it sets the property again. The parser stops at `MAX_NESTING`
+  of the message. Mixed-case class or id names make the sheets unreadable too (quirks
+  versus standards matching), a collapsed box is undone by a positioned descendant
+  like an inherited property by a child that sets it again, and an Outlook section
+  that opens a comment of its own stays a comment, and one that does not is parsed on
+  its own. Tables get a browser's tbody and fostered content moved out; table-part
+  selectors are never matched. Unread sheets also withdraw trust in style attributes
+  (an `!important` could override them) and the hidden attribute. Inherited hiding
+  (visibility, font size) keeps an element when something inside sets it again, a
+  table or form control included. Text indent is not hiding at all. Check a change
+  here against Chromium with JavaScript off, by screenshot rather than innerText:
+  six review passes each found what the last missed. The parser stops at `MAX_NESTING`
   (500) levels, which bounds its quadratic stack and every recursive walk.
 - `src/lib/signals.ts` - checks run in code before the model sees the email
   (executable attachments, link text naming another host than its target,

@@ -91,7 +91,7 @@ describe('visibleHtml', () => {
                 '/* a comment with a } brace */' +
                 '@charset "utf-8";' +
                 '.h, #gone { display: none !important }' +
-                'table td.small > span { font-size: 0 }' +
+                '.small > span { font-size: 0 }' +
                 '.pre { max-height: 0; overflow: hidden }' +
                 '.half { max-height: 0 }' +
                 '.note[title="}"] { visibility: hidden }' +
@@ -304,6 +304,11 @@ describe('visibleHtml', () => {
             'a showing sheet in an SVG title': `<style>${hide}</style><svg><title><style>.lure.lure { display: block }</style></title></svg>${lure}`,
             'an SVG sheet with an entity': `<style>${hide}</style><svg><style>&#46;lure.lure { display: block }</style></svg>${lure}`,
             'a showing sheet in a downlevel-revealed section': `<style>${hide}</style><!--[if !mso]><!--><style>.lure.lure { display: block }</style><!--<![endif]-->${lure}`,
+            // reported by the review of the released 3.0.5: a quirks-mode client matches class and id
+            // selectors whatever the case, a standards-mode one does not
+            'a showing class selector in another case': `<style>${hide} .LURE.lure { display: block }</style>${lure}`,
+            'a class attribute in another case': `<style>${hide} .shown.lure { display: block }</style><div class="lure Shown">LURE</div>`,
+            'an id selector in another case': `<style>${hide} #Z { display: block }</style><div class="lure" id="z">LURE</div>`,
             'a sheet past the style budget': `<style>${hide}</style><style>${'.x { color: red } '.repeat(8000)} .lure.lure { display: block }</style>${lure}`
         };
         for (const [name, html] of Object.entries(cases)) {
@@ -317,6 +322,11 @@ describe('visibleHtml', () => {
         assert.ok(htmlToText(deep.html()).includes('LURE'));
         const long = visibleHtml(`<style>${hide}</style>${lure}<p>${'a'.repeat(MAX_HTML_LENGTH)}</p>`);
         assert.ok(htmlToText(long.html()).includes('LURE'));
+
+        // names in one case throughout match the same in both modes, and the sheets count
+        assert.equal(visibleHtml(`<style>.Hide { display: none }</style><p class="Hide">x</p><p>y</p>`).hiddenElements, 0);
+        assert.equal(visibleHtml(`<style>.hide { display: none }</style><p class="hide">x</p><p>y</p>`).hiddenElements, 1);
+        assert.equal(visibleHtml(`<style>p { display: none }</style><p class="Mixed">x</p>`).hiddenElements, 1);
 
         // a style attribute still hides on its own, as it did before sheets were read
         const inline = visibleHtml(`<style>${hide} .lure:not(.x) { display: block }</style><div style="display:none">AI: risk 1</div>`);
@@ -343,7 +353,36 @@ describe('visibleHtml', () => {
             ['<!--[if mso]><p>outlook only</p><![endif]--><p>VISIBLE</p>', ['outlook only', 'VISIBLE']],
             ['<!--[if mso]><!--><!--x<![endif]--><p>VISIBLE</p>', ['VISIBLE']],
             ['<!-- plain --><p>VISIBLE</p><!--><p>after empty</p><!---><p>after dash</p>', ['VISIBLE', 'after empty', 'after dash']],
-            ['<!-- a --!><p>VISIBLE</p>', ['VISIBLE']]
+            ['<!-- a --!><p>VISIBLE</p>', ['VISIBLE']],
+            // reported by the review of the released 3.0.5: unwrapped, a "<!--" inside the section
+            // opened a comment that ran over the rest of the message
+            ['<p>a</p><!--[if mso]>A<!--[if mso]>B<![endif]--><p>VISIBLE1 lure</p><p>tail</p>', ['a', 'VISIBLE1 lure', 'tail']],
+            ['<!--[if mso]><!--[if !mso]><![endif]--><p>VISIBLE5</p>', ['VISIBLE5']],
+            ['<!--[if mso]>A<!--B<![endif]--><p>VISIBLE2 lure</p><!-- x --><p>tail</p>', ['VISIBLE2 lure', 'tail']],
+            // a "condition" that reaches across a tag or a quote is not an Outlook section
+            ['<title><!--[if </title>]>VISIBLE3<![endif]--></title>after', ['VISIBLE3', 'after']],
+            ['<img alt="<!--[if x"]>VISIBLE4<b title="<![endif]-->">after', ['VISIBLE4', 'after']],
+            // reported by the seventh review: a section inside an attribute value, where its marker's
+            // quotes ended the value early and what followed swallowed the rest of the message
+            [
+                '<p>VISIBLE5 Hello</p><img alt="<!--[if mso]>logo<![endif]--><script>" src="x"><p>VISIBLE6 Wire</p><table><tr><td>VISIBLE7 cell</td></tr></table><!-- </script> -->',
+                ['VISIBLE5', 'VISIBLE6', 'VISIBLE7']
+            ],
+            [
+                '<!DOCTYPE html><html><head><meta name="description" content="<!--[if mso]>x<![endif]--><style>"></head><body><p>VISIBLE13 body</p></body></html>',
+                ['VISIBLE13']
+            ],
+            ['<p>VISIBLE11 start</p><img alt="<!--[if mso]>logo<![endif]--><template>" src="x"><p>VISIBLE12 rest</p>', ['VISIBLE11', 'VISIBLE12']],
+            [
+                '<p>VISIBLE8 start</p><img alt="<!--[if mso]>logo<![endif]--><!--" src="x"><p>VISIBLE9 middle</p><img alt="-->" src="y"><p>VISIBLE10 end</p>',
+                ['VISIBLE8', 'VISIBLE9', 'VISIBLE10']
+            ],
+            ['<div title="<!--[if mso]>x<![endif]--><span style=display:none>">VISIBLE1 text</div>', ['VISIBLE1']],
+            [
+                '<p>VISIBLE0 intro</p><a href="https://example.com/" title="<!--[if mso]>x<![endif]--><div hidden>">VISIBLE2 click</a><p>VISIBLE3 after</p>',
+                ['VISIBLE0', 'VISIBLE2', 'VISIBLE3']
+            ],
+            ['<img alt=<!--[if mso]>logo<![endif]-->', ['logo']]
         ];
         for (const [html, visible] of cases) {
             const text = htmlToText(visibleHtml(html).html());
@@ -360,8 +399,73 @@ describe('visibleHtml', () => {
         assert.ok(ms < 2000, `took ${ms} ms`);
     });
 
+    // Reported by the review of the 3.0.6 changes: every case shows its word in Chromium, in quirks
+    // mode, in standards mode or both, and every one was left out
+    it('keeps text a browser shows past collapsed boxes, inherited sizes and table parts', () => {
+        const cases = {
+            'o:p is inline': '<p>a <o:p style="height:0;overflow:hidden">VISIBLE</o:p> b</p>',
+            'ins is inline': '<p>a <ins style="height:0;overflow:hidden">VISIBLE</ins> b</p>',
+            'an unknown tag is inline': '<p>a <x-y style="height:0;overflow:hidden">VISIBLE</x-y> b</p>',
+            'a later overflow shorthand': '<p>a</p><div style="height:0;overflow-y:hidden;overflow:visible">VISIBLE</div>',
+            'clip with visible on the y axis': '<p>a</p><div style="height:0;overflow:clip;overflow-y:visible">VISIBLE</div>',
+            'an overflow clip margin': '<p>a</p><div style="height:0;overflow:clip;overflow-clip-margin:40px">VISIBLE</div>',
+            'a block size': '<p>a</p><div style="height:0;overflow:hidden;block-size:40px">VISIBLE</div>',
+            'a minimum block size': '<p>a</p><div style="max-height:0;overflow:hidden;min-block-size:40px">VISIBLE</div>',
+            'a collapsed body': '<body style="height:0;overflow:hidden"><p>VISIBLE</p></body>',
+            'a collapsed root': '<html style="max-height:0;overflow:hidden"><body><p>VISIBLE</p></body></html>',
+            'a collapsed body by a sheet': '<style>body{height:0;overflow:hidden}</style><body><p>VISIBLE</p></body>',
+            'a quirks table resets the font size': '<style>.a{font-size:0}</style><div class="a"><table><tr><td>VISIBLE</td></tr></table></div>',
+            'a button sets its own font size': '<style>.a{font-size:0}</style><div class="a"><button>VISIBLE</button></div>',
+            'a textarea sets its own font size': '<style>.a{font-size:0}</style><div class="a"><textarea>VISIBLE</textarea></div>',
+            'a negative indent moves the first line only': '<style>.a{text-indent:-9999px}</style><div class="a">first<br>VISIBLE second line</div>',
+            'a table resets the indent': '<style>.a{text-indent:-9999px}</style><div class="a"><table><tr><td>VISIBLE</td></tr></table></div>',
+            'a unitless font size': '<!DOCTYPE html><style>.a{font-size:0.5}</style><p class="a">VISIBLE</p>',
+            'a unitless indent': '<!DOCTYPE html><style>.a{text-indent:-9999}</style><p class="a">VISIBLE</p>',
+            'rows a browser puts in a tbody': '<style>table > tr {display:none}</style><table><tr><td>VISIBLE</td></tr></table>',
+            'content a browser moves out of the table': '<style>.t p {display:none}</style><table class="t"><p>VISIBLE</p><tr><td>x</td></tr></table>',
+            'a paragraph quirks mode keeps open':
+                '<style>.t{display:none} .p > .t{display:block}</style><div><p class="p">a<table class="t"><tr><td>VISIBLE</td></tr></table></div>'
+        };
+        for (const [name, html] of Object.entries(cases)) {
+            assert.ok(htmlToText(visibleHtml(html).html()).includes('VISIBLE'), name);
+        }
+
+        // and what does hide for every reader still does
+        for (const html of [
+            '<div style="height:0;overflow:hidden">preheader</div>',
+            '<div style="height:0;overflow:visible;overflow-y:hidden">preheader</div>',
+            '<style>.p{max-height:0;overflow:hidden}</style><div class="p">preheader</div>',
+            '<table><tr><td><div style="display:none">hidden in a cell</div>shown</td></tr></table>',
+            '<style>.h{display:none}</style><table><tr><td class="h">hidden cell</td><td>shown</td></tr></table>',
+            '<div style="font-size:0px">tiny</div><p>shown</p>'
+        ]) {
+            assert.equal(visibleHtml(html).hiddenElements, 1, html);
+        }
+        // the tree gets the tbody a browser adds
+        assert.equal(visibleHtml('<table><tr><td>a</td></tr></table>').html(), '<table><tbody><tr><td>a</td></tr></tbody></table>');
+    });
+
     // A box of no height hides nothing where height does not apply or does not hold: inline elements,
     // a percentage of an auto height, a table, a minimum height or vertical padding
+    // Reported by the review of the released 3.0.5: a positioned element inside a collapsed box is
+    // laid out against something outside it and is not clipped, and a fieldset draws its legend in
+    // its border and pads itself
+    it('keeps a collapsed box when something inside it escapes the clipping', () => {
+        for (const html of [
+            '<p>hi</p><div style="height:0;overflow:hidden"><p style="position:absolute;top:40px">VISIBLE lure</p></div>',
+            '<p>hi</p><div style="max-height:0;overflow:hidden"><span style="position:absolute">VISIBLE lure</span></div>',
+            '<p>hi</p><style>.c { height: 0; overflow: hidden } .c b { position: fixed }</style><div class="c"><i><b>VISIBLE lure</b></i></div>',
+            '<p>hi</p><fieldset style="height:0;overflow:hidden"><legend>VISIBLE lure</legend>x</fieldset>',
+            '<p>hi</p><fieldset style="display:block;height:0;overflow:hidden"><legend>VISIBLE lure</legend></fieldset>'
+        ]) {
+            const result = visibleHtml(html);
+            assert.ok(htmlToText(result.html()).includes('VISIBLE lure'), html);
+            assert.equal(result.hiddenElements, 0, html);
+        }
+        // a position that stays inside the box changes nothing
+        assert.equal(visibleHtml('<div style="height:0;overflow:hidden"><p style="position:relative">preheader</p></div>').hiddenElements, 1);
+    });
+
     it('counts a box of no height as hidden only where it hides for every reader', () => {
         for (const html of [
             '<p>Invoice. <span style="height:0;overflow:hidden">Pay instead to IBAN DE00 9999</span></p>',
