@@ -85,6 +85,10 @@ const CONDITIONAL_OPEN = /^\[if [^\]<>"']{0,200}\]>/i;
 const REVEALED_OPEN_REST = /^<!(?:--\s*)?$/;
 const CONDITIONAL_CLOSE = '<![endif]';
 
+// What JavaScript takes as whitespace and HTML and CSS do not: a no-break space or an ideographic
+// space is part of a name to them, a vertical tab a character of its own
+const NON_ASCII_SPACE = /[^\S \t\n\f\r]/;
+
 // Characters that take no space on screen: zero-width joiners and spaces, soft hyphens, the
 // bidirectional controls and the word joiner. Removing them changes nothing the reader sees and
 // stops them splitting words the model should recognise or reordering text it should read
@@ -181,9 +185,11 @@ const HIDING_IN_TEXT = new RegExp(`(?:^|[{;\\s"'])(?:${[...HIDING_PROPERTIES].jo
 // counts too: CSS allows escapes in a property name, which no check here decodes
 const mentionsHiding = (text: string): boolean => text.includes('\\') || HIDING_IN_TEXT.test(text);
 
-// What a string or a url() becomes in a split declaration: no hiding value holds one, so a value
-// with one in it never reads as hiding
+// What a string becomes in a split declaration: no hiding value holds one, so a value with one in
+// it never reads as hiding
 const STRING_MARK = ' \u0001 ';
+// and a url(), which unlike a string is no font family either
+const URL_MARK = ' \u0002 ';
 
 /**
  * Splits a declaration list where CSS does: at a ";" outside every bracket, string and url().
@@ -213,7 +219,7 @@ function splitDeclarations(input: string): Array<{ text: string; invalid: boolea
             while (j < input.length && input[j] !== ')') {
                 j += input[j] === '\\' ? 2 : 1;
             }
-            current += STRING_MARK;
+            current += URL_MARK;
             i = j + 1;
             continue;
         }
@@ -410,33 +416,65 @@ function fontSize(applied: Declarations): string {
     return size;
 }
 
-// What may come before the size in the font shorthand
-const FONT_PREFIX =
-    /^(?:normal|italic|oblique|small-caps|bold|bolder|lighter|ultra-condensed|extra-condensed|condensed|semi-condensed|semi-expanded|expanded|extra-expanded|ultra-expanded|[1-9]\d{0,2}|1000)$/;
+// A CSS identifier: what a class, an id, an unquoted attribute value and a font family name are
+const IDENT = /^(?:--|-?[_a-z\u0080-\uffff])[-_a-z0-9\u0080-\uffff]*$/i;
+
+// What may come before the size in the font shorthand, each kind at most once ("normal" may stand
+// for any of them), four in all
+const FONT_PREFIX_KINDS: Array<[string, RegExp]> = [
+    ['style', /^(?:italic|oblique)$/],
+    ['variant', /^small-caps$/],
+    ['weight', /^(?:bold|bolder|lighter|[1-9]\d{0,2}|1000)$/],
+    ['stretch', /^(?:ultra-|extra-|semi-)?(?:condensed|expanded)$/]
+];
+const CSS_WIDE = /^(?:inherit|initial|unset|revert|revert-layer|default)$/;
+const LINE_HEIGHT = /^(?:normal|(?:\d+\.?\d*|\.\d+)(?:px|pt|pc|em|rem|ex|ch|lh|rlh|cm|mm|in|q|vh|vw|vmin|vmax|%)?)$/;
 
 /**
  * Whether a font shorthand is a valid one with a hiding size: style, variant, weight and stretch
- * keywords, then the size (with a line height after a "/"), then at least one family. Anything else
- * is either a size that shows text or a declaration a browser rejects, and both keep the text here
+ * keywords, then the size (with a line height after a "/"), then a list of families, each a quoted
+ * string or names. Anything else is either a size that shows text or a declaration a browser
+ * rejects, and both keep the text here
  */
 function hidingFontShorthand(value: string): boolean {
-    const tokens = value.split(/\s+/).filter(Boolean);
-    const at = tokens.findIndex(token => !FONT_PREFIX.test(token));
-    if (at < 0) {
+    const tokens = value.split(/[ \t\n\f\r]+/).filter(Boolean);
+    const seen = new Set<string>();
+    let at = 0;
+    for (; at < tokens.length && at < 4; at++) {
+        if (tokens[at] === 'normal') {
+            continue;
+        }
+        const kind = FONT_PREFIX_KINDS.find(([, pattern]) => pattern.test(tokens[at]));
+        if (!kind) {
+            break;
+        }
+        if (seen.has(kind[0])) {
+            return false;
+        }
+        seen.add(kind[0]);
+    }
+    if (at >= tokens.length) {
         return false;
     }
-    const [size, lineHeight] = tokens[at].split('/');
-    const rest = tokens.slice(at + 1);
+    let [size, lineHeight] = tokens[at].split('/') as [string, string | undefined];
+    let rest = tokens.slice(at + 1);
     if (lineHeight === '' || (lineHeight === undefined && rest[0] && rest[0].startsWith('/'))) {
-        rest.shift();
+        // the line height in a token of its own, after a "/" or within it
+        lineHeight = lineHeight === '' ? rest.shift() : rest.shift()!.substring(1) || rest.shift();
     }
-    // every family is a name (an identifier, which starts with no digit) or a quoted string, which
-    // the declaration splitter left as a mark
+    if (lineHeight !== undefined && !LINE_HEIGHT.test(lineHeight || '')) {
+        return false;
+    }
+    rest = rest.filter(Boolean);
+    // every family is one quoted string (left as a mark by the declaration splitter) or names, and
+    // a single name is no CSS-wide keyword
     const families = rest
         .join(' ')
         .split(',')
-        .map(family => family.trim());
-    return isHidingFontSize(size) && rest.length > 0 && families.every(family => /^(?:[a-z_\u0001\u0080-\uffff]|-[a-z_\u0080-\uffff])/i.test(family));
+        .map(family => family.trim().split(' ').filter(Boolean));
+    const validFamily = (words: string[]): boolean =>
+        words.length > 0 && (words.join(' ') === '\u0001' || (words.every(word => IDENT.test(word)) && !(words.length === 1 && CSS_WIDE.test(words[0]))));
+    return isHidingFontSize(size) && rest.length > 0 && families.every(validFamily);
 }
 
 /**
@@ -547,7 +585,7 @@ interface SheetRule {
  * @returns The rules in sheet order, each with only the declarations the check reads
  */
 function sheetRules(css: string): SheetRule[] | null {
-    if (css.includes('\\')) {
+    if (css.includes('\\') || NON_ASCII_SPACE.test(css)) {
         // an escape in a property name or a selector is one no check here decodes
         return null;
     }
@@ -649,8 +687,6 @@ function matchableSelector(selector: string): Selector[][] | null {
     return parsed.every(matchable) ? parsed : null;
 }
 
-const IDENT = /^-?(?:[_a-z\u0080-\uffff]|-)[-_a-z0-9\u0080-\uffff]*$/i;
-
 /**
  * What css-what accepts and a browser does not, checked on the text: an id or class that starts with a digit, a
  * namespace (which the matcher cannot match), and an attribute value or flag that is not valid
@@ -660,7 +696,9 @@ function validSelectorText(selector: string): boolean {
     if (selector.includes('|')) {
         return false;
     }
-    if (/[#.]-?\d/.test(selector.replace(/\[[^\]]*\]|"[^"]*"|'[^']*'/g, ''))) {
+    // every class and id name has to be an identifier ("-" alone or "-1" is not one)
+    const names = selector.replace(/\[[^\]]*\]|"[^"]*"|'[^']*'/g, ' ').match(/[#.][^\s#.[>,:*~+()]*/g) || [];
+    if (names.some(name => !IDENT.test(name.substring(1)))) {
         return false;
     }
     for (const attribute of selector.match(/\[[^\]]*\]/g) || []) {
@@ -751,6 +789,11 @@ function unread(parsed: ParsedDocument): StyleTrust {
  * reader sees would be taken from the model. Each early return below is one way that happens
  */
 function readStyle(parsed: ParsedDocument): StyleTrust {
+    if (parsed.stylePolicy) {
+        // with author style possibly blocked, no sheet and no style attribute is known to apply; the
+        // hidden attribute is the browser's own style, which a policy does not block
+        return { rules: [], inline: false, hiddenAttribute: true, undoable: false };
+    }
     if (
         // the document was cut short, by the length or the nesting limit, so a sheet may follow unread
         parsed.truncated ||
@@ -833,6 +876,8 @@ interface ParsedDocument {
     externalStyle: boolean;
     /** Whether a style attribute holds an escape */
     escapedInline: boolean;
+    /** Whether a content security policy in the message may block author style */
+    stylePolicy: boolean;
     /** Whether the document was cut short before the parser reached its end */
     truncated: boolean;
 }
@@ -936,9 +981,6 @@ const SCRIPTING_DEPENDENT = 'noscript';
  * - the comments are the parser's own, so a "<!--" inside an attribute value or a raw text element,
  *   which is no comment to a browser, is never taken for one
  */
-// What JavaScript takes as whitespace and HTML does not
-const NON_ASCII_SPACE = /[^\S \t\n\f\r]/;
-
 /** What gather() finds: the parse, less the document and the joined sheet text */
 type Gathered = Omit<ParsedDocument, 'document' | 'truncated' | 'css'>;
 
@@ -952,6 +994,7 @@ function gather(document: HtmlDocument, builder: TreeBuilder): Gathered {
         mixedCaseNames: false,
         externalStyle: false,
         escapedInline: false,
+        stylePolicy: false,
         quirks: !!document['x-mode'] && document['x-mode'] !== 'no-quirks'
     };
     const outlookOnly = new WeakSet<HtmlNode>();
@@ -993,6 +1036,10 @@ function gather(document: HtmlDocument, builder: TreeBuilder): Gathered {
             // here at any: a no-break space between two names is one name to a browser
             found.unreadableStyle = true;
         }
+        if (node.name === 'meta' && /^\s*content-security-policy\s*$/i.test(attribs['http-equiv'] || '')) {
+            // a policy can block the message's own style altogether, sheets and style attributes
+            found.stylePolicy = true;
+        }
         if (node.name === 'template' && ('shadowrootmode' in attribs || 'shadowroot' in attribs)) {
             // a declarative shadow root, whose own sheets outrank the document's "!important" ones
             found.unreadableStyle = true;
@@ -1001,7 +1048,7 @@ function gather(document: HtmlDocument, builder: TreeBuilder): Gathered {
             // a class or id a quirks-mode document matches whatever the case, a standards-mode one not
             found.mixedCaseNames = true;
         }
-        if (attribs.style && attribs.style.includes('\\')) {
+        if (attribs.style && (attribs.style.includes('\\') || NON_ASCII_SPACE.test(attribs.style))) {
             // an escaped property name in a style attribute is one no check here decodes
             found.unreadableStyle = found.escapedInline = true;
         }
@@ -1127,7 +1174,9 @@ function gatherSheet(sheet: HtmlElement, found: Gathered, someClients: boolean):
         }
         ancestor = ancestor.parent;
     }
-    if (someClients || (sheet.attribs.media && !isUnconditionalQuery(sheet.attribs.media))) {
+    // a titled sheet is applied only when its title is the preferred one, which other titles and a
+    // Default-Style setting decide, so it counts as style some clients apply
+    if (someClients || (sheet.attribs.title || '').trim() || (sheet.attribs.media && !isUnconditionalQuery(sheet.attribs.media))) {
         found.conditionalStyle.push(textContent(sheet));
         return;
     }
@@ -1237,11 +1286,18 @@ class Walk {
                 reach.setsInherited = reach.setsInherited || INHERITED_HIDING.has(property);
                 position = property === 'position' ? value : position;
             }
-            reach.escapes = reach.escapes || position === 'absolute' || position === 'fixed';
+            // a dialog is positioned by the browser's own style, outside the box it sits in
+            reach.escapes = reach.escapes || position === 'absolute' || position === 'fixed' || element.name === 'dialog';
+            // a size set by the browser's own style or by an attribute: tables and form controls,
+            // a font or basefont size, an SVG or MathML font-size or mathsize, and any SVG or
+            // MathML element, which take sizes of their own
             reach.setsInherited =
                 reach.setsInherited ||
                 FONT_RESET_TAGS.has(element.name) ||
-                ((element.name === 'font' || element.name === 'basefont') && 'size' in element.attribs);
+                ((element.name === 'font' || element.name === 'basefont') && 'size' in element.attribs) ||
+                'font-size' in element.attribs ||
+                'mathsize' in element.attribs ||
+                (element.namespace ?? 'http://www.w3.org/1999/xhtml') !== 'http://www.w3.org/1999/xhtml';
             this.reachCache.set(element, reach);
         }
         return reach;
