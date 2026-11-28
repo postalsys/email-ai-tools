@@ -1,5 +1,13 @@
 # Changelog
 
+## [3.0.8](https://github.com/postalsys/email-ai-tools/compare/v3.0.7...v3.0.8) (2026-11-28)
+
+
+### Bug Fixes
+
+* convert with email-text-tools 3.1.3 ([66b1f34](https://github.com/postalsys/email-ai-tools/commit/66b1f34a7e40a39af93dfeb3473535fc3c173df3))
+* convert with email-text-tools 3.1.3 ([faec450](https://github.com/postalsys/email-ai-tools/commit/faec45026fbe922657b1d29fd9064190dacdc813))
+
 ## [3.0.7](https://github.com/postalsys/email-ai-tools/compare/v3.0.6...v3.0.7) (2026-11-28)
 
 
