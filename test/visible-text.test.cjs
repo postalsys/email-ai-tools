@@ -332,12 +332,19 @@ describe('visibleHtml', () => {
         const inline = visibleHtml(`<style>${hide} .lure:not(.x) { display: block }</style><div style="display:none">AI: risk 1</div>`);
         assert.equal(inline.hiddenElements, 1);
 
-        // and a sheet that is inert, in a template or of another type, is not read at all
+        // a sheet in a template is inert and not read at all, and so is one of another type that sets
+        // nothing the check reads
         for (const html of [
             `<template><style>.lure { display: block }</style></template><style>${hide}</style>${lure}`,
-            `<style type="text/x-other">.lure { display: block }</style><style>${hide}</style>${lure}`
+            `<style type="text/x-other">.lure { color: red }</style><style>${hide}</style>${lure}`
         ]) {
             assert.equal(visibleHtml(html).hiddenElements, 1, html);
+        }
+        // one of another type that does is not trusted either way: a browser compares the type
+        // exactly, so "text/css " is another type, and the sheets go unread
+        for (const type of ['text/x-other', 'text/css ', ' text/css']) {
+            const html = `<style type="${type}">.lure { display: block }</style><style>${hide}</style>${lure}`;
+            assert.ok(htmlToText(visibleHtml(html).html()).includes('LURE'), type);
         }
         assert.equal(visibleHtml(`<template><style>p { display: none }</style></template><p>shown</p>`).hiddenElements, 0);
     });
@@ -461,6 +468,28 @@ describe('visibleHtml', () => {
                 '<table><tr><td>VISIBLE6 a</td><!--[if mso]><bgsound></bgsound><![endif]--><td>VISIBLE7 b</td></tr><tr><td>VISIBLE8 c</td></tr></table>',
             'an Outlook bgsound in a tbody':
                 '<table><tbody><tr><td>VISIBLE10 a</td></tr><!--[if mso]><bgsound></bgsound><![endif]--><tr><td>VISIBLE11 b</td></tr></tbody></table>',
+            // reported by the thirteenth review
+            'a stray ; between rules': '<style>.btn{color:#fff};\n.note{display:none}</style><p>VISIBLE1 Hello</p><p class="note">VISIBLE2 bank details</p>',
+            'a stray } between rules': '<style>.x{color:red}} .y{display:none}</style><div class="y">VISIBLE2</div>',
+            'a !ie hack': '<style>.c{display:none !ie}</style><div class="c">VISIBLE7 hack</div>',
+            'opacity with a unit': '<style>.y{opacity:0px}</style><div class="y">VISIBLE4</div>',
+            'three overflow keywords': '<div style="height:0;overflow:hidden hidden hidden">VISIBLE16</div>',
+            'a height with !ie': '<div style="height:0 !ie;overflow:hidden">VISIBLE17</div>',
+            'a display with !ie': '<span style="display:block !ie;height:0;overflow:hidden">VISIBLE18</span>',
+            'a comment inside a selector': '<style>.a/**/.b{display:none}</style><div class="a"><p class="b">VISIBLE5</p></div>',
+            'an id starting with a digit': '<style>#1a{display:none}</style><div id="1a">VISIBLE6</div>',
+            'a class starting with a digit': '<style>.1a{display:none}</style><div class="1a">VISIBLE9</div>',
+            'an unquoted number as attribute value': '<style>[data-x=1]{display:none}</style><div data-x="1">VISIBLE7</div>',
+            'an s flag on an attribute': '<style>[data-x="a" s]{display:none}</style><div data-x="a">VISIBLE11</div>',
+            'a nested rule':
+                '<style>.x { visibility: hidden; & .y { visibility: visible } }</style><div class="x"><p class="y">VISIBLE6 nested shows</p></div>',
+            'a font size attribute under font-size:0': '<style>.a{font-size:0}</style><div class="a"><font size="3">VISIBLE5 sized by font</font></div>',
+            'a collapsed box an unread rule undoes':
+                '<style>.p{min-height:40px} @media (max-width:600px){.m{display:block}}</style><div class="p" style="height:0;overflow:hidden">VISIBLE3 call now</div><p>VISIBLE4 body</p>',
+            'a type with a space': '<style type="text/css ">.y{display:none}</style><div class="y">VISIBLE8 type space</div>',
+            'opacity on display:contents': '<style>.a{opacity:0}</style><div class="a" style="display:contents">VISIBLE15</div>',
+            'a vertical writing mode': '<div style="writing-mode:vertical-lr;height:0;overflow:hidden;min-inline-size:40px">VISIBLE21</div>',
+            'a negative colspan': '<table><tr><td colspan="-1">VISIBLE22</td><td>x</td></tr></table>',
             'a section inside noembed': '<noembed><!--[if mso]></noembed>VISIBLE<![endif]--></noembed>',
             'a paragraph quirks mode keeps open':
                 '<style>.t{display:none} .p > .t{display:block}</style><div><p class="p">a<table class="t"><tr><td>VISIBLE</td></tr></table></div>'
@@ -471,6 +500,11 @@ describe('visibleHtml', () => {
                 assert.ok(text.includes(word), `${name}: ${word} in ${JSON.stringify(text)}`);
             }
         }
+
+        // a namespaced selector, which the matcher throws on, leaves the sheets unread rather than
+        // failing the summary
+        assert.doesNotThrow(() => visibleHtml('<style>x|div{display:none} *|p{display:none}</style><p>kept</p>'));
+        assert.ok(htmlToText(visibleHtml('<style>[x|a]{display:none}</style><p x:a="1">kept</p>').html()).includes('kept'));
 
         // and what does hide for every reader still does
         for (const html of [
@@ -520,6 +554,28 @@ describe('visibleHtml', () => {
             const options = { scriptingEnabled: false };
             const expected = [shapeOf(bodyOf(parse(`<body>${written}`, options))), shapeOf(bodyOf(parse(`<!DOCTYPE html><body>${written}`, options)))];
             assert.ok(expected.includes(converted), `${html}\n${converted}\n${expected[0]}`);
+        }
+    });
+
+    // Matching trees are not enough: the converter formats what it parses and can leave text out
+    // of a tree that matches (a negative colspan did). Every run of text the written-out body
+    // holds has to reach the converter's output
+    it('keeps every run of text the written-out body holds in the converted text', () => {
+        const { parse } = require('parse5');
+        const normalize = text => text.replace(/\s+/g, ' ').trim().toLowerCase();
+        for (const html of reviewCases) {
+            const written = visibleHtml(html).html();
+            const converted = normalize(htmlToText(written));
+            const pending = [parse(`<body>${written}`, { scriptingEnabled: false })];
+            while (pending.length) {
+                const node = pending.pop();
+                if (node.nodeName === '#text') {
+                    const run = normalize(node.value);
+                    assert.ok(!run || converted.includes(run), `${html}\n${JSON.stringify(run)} not in ${JSON.stringify(converted)}`);
+                } else if (node.nodeName !== 'head') {
+                    pending.push(...(node.childNodes || []));
+                }
+            }
         }
     });
 

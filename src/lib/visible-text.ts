@@ -111,8 +111,9 @@ function skipNoise(text: string, i: number): number {
     return text.length;
 }
 
-// The text with each comment, and each quoted string unless `keepStrings`, replaced by a space, in
-// one pass. A declaration carries no strings worth reading, a selector does
+// The text without its comments, and without its quoted strings unless `keepStrings`, in one pass.
+// A declaration carries no strings worth reading and its comments separate (they become a space); a
+// selector keeps its strings, and a comment in it joins what is around it, as tokenizing CSS does
 function withoutNoise(input: string, keepStrings: boolean): string {
     let output = '';
     let from = 0;
@@ -123,7 +124,8 @@ function withoutNoise(input: string, keepStrings: boolean): string {
         } else if (keepStrings && input[i] !== '/') {
             i = end;
         } else {
-            output += `${input.substring(from, i)} `;
+            // ".a/**/.b" is ".a.b" in a selector
+            output += input.substring(from, i) + (keepStrings ? '' : ' ');
             i = from = end;
         }
     }
@@ -133,17 +135,6 @@ function withoutNoise(input: string, keepStrings: boolean): string {
 // A list of declarations as lower-case property and value pairs, each marked when it carries
 // "!important", in the order they apply: a later one for the same property wins
 type Declarations = Array<[string, string, boolean]>;
-
-function declarations(input: string): Declarations {
-    const list: Declarations = [];
-    for (const declaration of withoutNoise(input, false).split(';')) {
-        const match = /^\s*([a-z-]+)\s*:\s*([^!]*)(!\s*important)?/i.exec(declaration);
-        if (match) {
-            list.push([match[1].toLowerCase(), match[2].trim().toLowerCase(), !!match[3]]);
-        }
-    }
-    return list;
-}
 
 // The properties the hiding check reads. A style sheet rule that sets none of them cannot hide an
 // element or show one again, so it is not matched at all
@@ -164,7 +155,11 @@ const HIDING_PROPERTIES = new Set([
     'block-size',
     'min-block-size',
     'max-block-size',
+    'inline-size',
+    'min-inline-size',
+    'max-inline-size',
     'overflow-clip-margin',
+    'writing-mode',
     ...PADDING_PROPERTIES
 ]);
 
@@ -174,6 +169,54 @@ const HIDING_IN_TEXT = new RegExp(`(?:^|[{;\\s"'])(?:${[...HIDING_PROPERTIES].jo
 // Whether style text nothing here reads rule by rule sets what the hiding check reads. A backslash
 // counts too: CSS allows escapes in a property name, which no check here decodes
 const mentionsHiding = (text: string): boolean => text.includes('\\') || HIDING_IN_TEXT.test(text);
+
+function declarations(input: string): Declarations {
+    const list: Declarations = [];
+    for (const declaration of withoutNoise(input, false).split(';')) {
+        // a "!" followed by anything but "important" makes the declaration invalid, and a browser
+        // drops it ("display:none !ie" hides nothing)
+        const match = /^\s*([a-z-]+)\s*:\s*([^!]*?)\s*(!\s*important\s*)?$/i.exec(declaration);
+        if (!match) {
+            continue;
+        }
+        const property = match[1].toLowerCase();
+        const value = match[2].toLowerCase();
+        if (!HIDING_PROPERTIES.has(property) || validValue(property, value)) {
+            list.push([property, value, !!match[3]]);
+        }
+    }
+    return list;
+}
+
+const LENGTH = /^-?(?:\d+\.?\d*|\.\d+)(?:px|pt|pc|em|rem|ex|ch|cm|mm|in|q|vh|vw|vmin|vmax|%)$|^0$/;
+const KEYWORD_VALUES: Record<string, RegExp> = {
+    display: /^[a-z-]+(?:\s+[a-z-]+){0,2}$/,
+    visibility: /^(?:visible|hidden|collapse|inherit|initial|unset|revert|revert-layer)$/,
+    position: /^(?:static|relative|absolute|fixed|sticky|inherit|initial|unset|revert|revert-layer)$/,
+    overflow: /^(?:visible|hidden|clip|scroll|auto|overlay)(?:\s+(?:visible|hidden|clip|scroll|auto|overlay))?$/,
+    'overflow-y': /^(?:visible|hidden|clip|scroll|auto|overlay)$/,
+    opacity: /^(?:-?(?:\d+\.?\d*|\.\d+)%?|inherit|initial|unset|revert|revert-layer)$/
+};
+
+/**
+ * Whether a browser accepts the value of a property the hiding check reads. One it rejects is a
+ * declaration it drops, and so is it here: taking "opacity:0px" or a three-word overflow at its
+ * word would hide what every reader sees. A length is accepted in its plain forms only; anything
+ * else (a calc(), a var()) leaves the declaration out, which only ever keeps text
+ */
+function validValue(property: string, value: string): boolean {
+    const keywords = KEYWORD_VALUES[property];
+    if (keywords) {
+        return keywords.test(value);
+    }
+    if (property === 'writing-mode') {
+        return value.length > 0;
+    }
+    // sizes and paddings: one to four lengths or keywords
+    return value
+        .split(/\s+/)
+        .every(part => LENGTH.test(part) || /^(?:auto|none|inherit|initial|unset|revert|revert-layer|max-content|min-content|fit-content)$/.test(part));
+}
 
 // The hiding properties an element inside can set again: they are inherited, so text inside an
 // element that is hidden by one of them shows when something inside it sets the property itself.
@@ -232,7 +275,7 @@ const UNCOLLAPSIBLE_TAGS = new Set(['html', 'body', 'fieldset', 'legend', 'dialo
 const BLOCK_DISPLAYS = new Set(['block', 'inline-block', 'flex', 'inline-flex', 'grid', 'inline-grid', 'list-item', 'flow-root']);
 
 // Sizes that set the height again in other words, and a margin the clipping is drawn out by
-const COLLAPSE_UNDOING = ['block-size', 'min-block-size', 'max-block-size', 'overflow-clip-margin'];
+const COLLAPSE_UNDOING = ['block-size', 'min-block-size', 'max-block-size', 'inline-size', 'min-inline-size', 'max-inline-size', 'overflow-clip-margin'];
 
 // A length of zero that holds whatever the box sits in. A percentage is resolved against the parent
 // and becomes auto when the parent's height is, which is the usual case
@@ -271,6 +314,10 @@ function isCollapsed(applied: Declarations, style: Map<string, string>, element:
     if ((style.has('min-height') && !isAbsoluteZero(style.get('min-height'))) || COLLAPSE_UNDOING.some(property => style.has(property))) {
         return false;
     }
+    // in a vertical writing mode the height is the inline size, which content sets again
+    if (style.has('writing-mode') && style.get('writing-mode') !== 'horizontal-tb') {
+        return false;
+    }
     for (const property of PADDING_PROPERTIES) {
         if (style.has(property) && !style.get(property)!.split(/\s+/).every(isAbsoluteZero)) {
             return false;
@@ -307,7 +354,8 @@ function hiding(applied: Declarations, element: HtmlElement, hiddenAttributeTrus
         value('display') === 'none' ||
         // the hidden attribute is a user agent rule, which an author display value overrides
         (hiddenAttribute && !style.has('display')) ||
-        parseFloat(value('opacity')) < 0.1
+        // a display:contents element draws no box, and its opacity hides nothing
+        (parseFloat(value('opacity')) < 0.1 && value('display') !== 'contents')
     ) {
         return 'final';
     }
@@ -393,6 +441,8 @@ function sheetRules(css: string): SheetRule[] | null {
     }
     const rules: SheetRule[] = [];
     let start = 0;
+    // the unconditional media blocks entered, whose "}" ends them
+    let entered = 0;
     for (let i = 0; i < css.length;) {
         const end = skipNoise(css, i);
         if (end !== i) {
@@ -401,10 +451,19 @@ function sheetRules(css: string): SheetRule[] | null {
         }
         const char = css[i];
         if (char === ';' || char === '}') {
-            // the end of a statement, or of a media block that was entered. A sheet another one
-            // imports holds rules nothing here reads
-            if (/^\s*@import\b/i.test(css.substring(start, i))) {
+            const statement = withoutNoise(css.substring(start, i), true).trim();
+            // a sheet another one imports holds rules nothing here reads
+            if (/^@import\b/i.test(statement)) {
                 return null;
+            }
+            // a ";" ends an at-rule statement only, and a "}" a block that was entered. Anywhere else
+            // a browser keeps it as part of the next rule's selector, which is then invalid and the
+            // rule dropped, where here it would be read
+            if ((char === ';' && !statement.startsWith('@')) || (char === '}' && (statement || entered === 0))) {
+                return null;
+            }
+            if (char === '}') {
+                entered--;
             }
             start = ++i;
             continue;
@@ -417,6 +476,7 @@ function sheetRules(css: string): SheetRule[] | null {
         const media = /^@media\s+(.+)$/i.exec(prelude);
         if (media && isUnconditionalQuery(media[1])) {
             // entered, so that its rules are read next
+            entered++;
             i = start = i + 1;
             continue;
         }
@@ -429,6 +489,10 @@ function sheetRules(css: string): SheetRule[] | null {
                 return null;
             }
             continue;
+        }
+        if (block.includes('{') && mentionsHiding(block)) {
+            // a nested rule (CSS nesting, which browsers apply) is not read rule by rule here
+            return null;
         }
         const found = declarations(block).filter(([property]) => HIDING_PROPERTIES.has(property));
         if (prelude && found.length) {
@@ -459,7 +523,7 @@ const isRoot = (token: Selector | undefined): boolean => !!token && token.type =
  * page of its own, where the message's root and body are not the page's
  */
 function matchableSelector(selector: string): Selector[][] | null {
-    if (selector.length > MAX_SELECTOR_LENGTH) {
+    if (selector.length > MAX_SELECTOR_LENGTH || !validSelectorText(selector)) {
         return null;
     }
     let parsed: Selector[][];
@@ -471,6 +535,29 @@ function matchableSelector(selector: string): Selector[][] | null {
     const matchable = (part: Selector[]): boolean =>
         part.every(token => MATCHABLE_TOKENS.has(token.type)) && !part.some((token, i) => isRoot(token) && part[i + 1]?.type === 'child');
     return parsed.every(matchable) ? parsed : null;
+}
+
+const IDENT = /^-?(?:[_a-z\u0080-\uffff]|-)[-_a-z0-9\u0080-\uffff]*$/i;
+
+/**
+ * What css-what accepts and a browser does not, checked on the text: an id or class that starts with a digit, a
+ * namespace (which the matcher cannot match), and an attribute value or flag that is not valid
+ * unquoted. Any of these leaves the sheets unread rather than matched otherwise than a browser does
+ */
+function validSelectorText(selector: string): boolean {
+    if (selector.includes('|')) {
+        return false;
+    }
+    if (/[#.]-?\d/.test(selector.replace(/\[[^\]]*\]|"[^"]*"|'[^']*'/g, ''))) {
+        return false;
+    }
+    for (const attribute of selector.match(/\[[^\]]*\]/g) || []) {
+        const match = /^\[\s*[-_a-z0-9]+\s*(?:[~|^$*]?=\s*("[^"]*"|'[^']*'|[^\s\]]+)\s*([a-z]*)\s*)?\]$/i.exec(attribute);
+        if (!match || (match[1] && !/^["']/.test(match[1]) && !IDENT.test(match[1])) || (match[2] && match[2].toLowerCase() !== 'i')) {
+            return false;
+        }
+    }
+    return true;
 }
 
 /**
@@ -514,6 +601,8 @@ interface HidingRule {
  * hidden attribute still hold */
 interface StyleTrust {
     rules: HidingRule[];
+    /** Whether hiding that something else can undo counts: an inherited property, a collapsed box */
+    undoable: boolean;
     /** Whether a style attribute is what applies, with no sheet left unread that could override it */
     inline: boolean;
     /** Whether the hidden attribute is, with no sheet left unread that could set a display */
@@ -530,7 +619,15 @@ interface StyleTrust {
 function unread(parsed: ParsedDocument): StyleTrust {
     const texts = [parsed.css, ...parsed.conditionalStyle];
     const inline = !parsed.externalStyle && !parsed.escapedInline && !texts.some(text => text.includes('!') || /@import/i.test(text));
-    return { rules: [], inline, hiddenAttribute: inline && !texts.some(text => /(?:^|[{;\s"'])display\s*:/i.test(text)) };
+    // an unread rule could set what undoes inherited hiding or a collapsed box (a child's visibility
+    // or font size, a minimum height, a position), so those count only when nothing unread mentions
+    // a hiding property
+    return {
+        rules: [],
+        inline,
+        hiddenAttribute: inline && !texts.some(text => /(?:^|[{;\s"'])display\s*:/i.test(text)),
+        undoable: inline && !texts.some(mentionsHiding)
+    };
 }
 
 /**
@@ -582,10 +679,17 @@ function readStyle(parsed: ParsedDocument): StyleTrust {
             return unread(parsed);
         }
         for (const part of matchable) {
-            rules.push({ test: compile([part]), declarations, specificity: specificity(part), order });
+            let test: HidingRule['test'];
+            try {
+                test = compile([part]);
+            } catch {
+                // a selector the matcher refuses (it throws on some valid ones) is one not read
+                return unread(parsed);
+            }
+            rules.push({ test, declarations, specificity: specificity(part), order });
         }
     }
-    return { rules: rules.sort((a, b) => a.specificity - b.specificity || a.order - b.order), inline: true, hiddenAttribute: true };
+    return { rules: rules.sort((a, b) => a.specificity - b.specificity || a.order - b.order), inline: true, hiddenAttribute: true, undoable: true };
 }
 
 /** What one parse found besides the document, for the hiding rules */
@@ -878,9 +982,12 @@ function placeSection(comment: HtmlNode, content: string, document: HtmlDocument
 }
 
 function gatherSheet(sheet: HtmlElement, found: Gathered, someClients: boolean): void {
-    const type = (sheet.attribs.type || '').trim().toLowerCase();
-    if (type && type !== 'text/css') {
-        // a browser applies no sheet of another type
+    if ('type' in sheet.attribs && sheet.attribs.type !== '' && sheet.attribs.type.toLowerCase() !== 'text/css') {
+        // a browser applies no sheet of another type, and compares the type exactly: "text/css "
+        // is another type. Where that could matter, the sheets are not trusted
+        if (mentionsHiding(textContent(sheet))) {
+            found.unreadableStyle = true;
+        }
         return;
     }
     let ancestor = sheet.parent;
@@ -1000,7 +1107,10 @@ class Walk {
                 position = property === 'position' ? value : position;
             }
             reach.escapes = reach.escapes || position === 'absolute' || position === 'fixed';
-            reach.setsInherited = reach.setsInherited || FONT_RESET_TAGS.has(element.name);
+            reach.setsInherited =
+                reach.setsInherited ||
+                FONT_RESET_TAGS.has(element.name) ||
+                ((element.name === 'font' || element.name === 'basefont') && 'size' in element.attribs);
             this.reachCache.set(element, reach);
         }
         return reach;
@@ -1027,10 +1137,10 @@ class Walk {
         // left of its own text then reaches the model, rather than text a reader sees being taken
         // from it
         if (hidden === 'inherited') {
-            return !this.insideReach(element).setsInherited;
+            return this.trust.undoable && !this.insideReach(element).setsInherited;
         }
         if (hidden === 'collapsed') {
-            return !this.insideReach(element).escapes;
+            return this.trust.undoable && !this.insideReach(element).escapes;
         }
         return hidden === 'final';
     }
@@ -1120,6 +1230,15 @@ const HTML_NAMESPACE = 'http://www.w3.org/1999/xhtml';
  *   Outlook-only bgsound in a table, written with no end tag, held the rest of the table open
  */
 function neutralizeForConverter(root: HtmlDocument): void {
+    // a cell span the converter cannot lay out: a negative colspan left the cell out of the table,
+    // and a negative rowspan walks its layout backwards
+    for (const cell of findAll(node => node.name === 'td' || node.name === 'th', root.children)) {
+        for (const span of ['colspan', 'rowspan']) {
+            if (span in cell.attribs && !/^\s*[1-9]\d{0,3}\s*$/.test(cell.attribs[span])) {
+                delete cell.attribs[span];
+            }
+        }
+    }
     const affected = findAll(
         node =>
             RAW_TEXT_NAMES.has(node.name) ||
