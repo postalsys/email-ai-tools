@@ -95,6 +95,16 @@ describe('visibleHtml', () => {
         }
     });
 
+    it("counts the depth of a template's content from the template", () => {
+        for (const html of [
+            '<p>shown</p>' + '<template>'.repeat(5000),
+            '<p>shown</p>' + '<template><div>'.repeat(3000),
+            '<p>shown</p><!--[if mso]>' + '<template>'.repeat(5000) + '<![endif]-->'
+        ]) {
+            assert.ok(htmlToText(visibleHtml(html).html()).includes('shown'));
+        }
+    });
+
     it('counts the depth of an Outlook section from where it sits', () => {
         let content = 'deepest';
         for (let k = 0; k < 5; k++) {
