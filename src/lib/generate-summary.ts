@@ -54,6 +54,8 @@ export interface GenerateSummaryOptions {
     topP?: number | string | null | undefined;
     /** Reasoning effort for reasoning models ("low" when unset for one) */
     reasoningEffort?: string | null | undefined;
+    /** Most tokens the model may spend on its answer, reasoning included (default 4000, 16000 from a "medium" effort up) */
+    maxCompletionTokens?: number | string | null | undefined;
     /** Ask for a JSON object response (default true), dropped when the model refuses it */
     jsonMode?: boolean | undefined;
     /** End-user identifier passed to the API */
@@ -178,11 +180,23 @@ const RISK_MAX = 5;
 const MAX_TEXT_LENGTH = 1000;
 const MAX_LIST_LENGTH = 50;
 
+// The answer is paid for by the token and nothing in the request bounded it: the documented
+// object takes a few hundred tokens, and text in the message can ask for an essay. Reasoning
+// tokens count against the same limit, so a model told to reason harder gets more room
+const DEFAULT_MAX_COMPLETION_TOKENS = 4000;
+const REASONING_MAX_COMPLETION_TOKENS = 16000;
+const DEEP_REASONING_EFFORT = 'medium';
+
 // Request parameters a backend may refuse with a 400 that names them. Such a parameter is
 // dropped and the request repeated, and the refusal is remembered per endpoint and model so the
 // next call does not pay for it again. OpenAI's reasoning models reject the sampling parameters,
-// its chat models reject reasoning_effort, and a compatible server may know none of them
-const OPTIONAL_PARAMS = ['response_format', 'reasoning_effort', 'temperature', 'top_p'];
+// its chat models reject reasoning_effort, and a compatible server may know none of them, the
+// newer name of the answer limit included
+const OPTIONAL_PARAMS = ['response_format', 'reasoning_effort', 'temperature', 'top_p', 'max_completion_tokens', 'max_tokens'];
+
+// A refused parameter that has an older name is tried under that name before it goes: a server
+// that predates max_completion_tokens still bounds the answer with max_tokens
+const PARAM_FALLBACKS: Record<string, string> = { max_completion_tokens: 'max_tokens' };
 const unsupportedParams = new Map<string, Set<string>>();
 
 const DEFAULT_SYSTEM_PROMPT = `
@@ -496,6 +510,10 @@ async function requestChat(url: string, payload: Record<string, any>, requestOpt
     const cacheKey = `${url}|${payload.model}`;
     const dropped = unsupportedParams.get(cacheKey) || new Set<string>();
     for (const name of dropped) {
+        const fallback = PARAM_FALLBACKS[name];
+        if (fallback && name in payload && !dropped.has(fallback)) {
+            payload[fallback] = payload[name];
+        }
         delete payload[name];
     }
 
@@ -515,8 +533,13 @@ async function requestChat(url: string, payload: Record<string, any>, requestOpt
                 throw err;
             }
 
-            // every retry removes a key, so the loop ends with the optional parameters
+            // every retry removes a key, so the loop ends with the optional parameters. A fallback
+            // name is one of them, so it is tried once at most
             for (const name of refused) {
+                const fallback = PARAM_FALLBACKS[name];
+                if (fallback && !dropped.has(fallback) && !(fallback in payload)) {
+                    payload[fallback] = payload[name];
+                }
                 delete payload[name];
                 dropped.add(name);
             }
@@ -660,6 +683,11 @@ async function generateSummary(
         payload.reasoning_effort = reasoningEffort;
     }
 
+    const maxCompletionTokens = optionalNumber(opts.maxCompletionTokens) ?? 0;
+    const deepReasoning = REASONING_EFFORTS.indexOf(reasoningEffort) >= REASONING_EFFORTS.indexOf(DEEP_REASONING_EFFORT);
+    payload.max_completion_tokens =
+        maxCompletionTokens >= 1 ? Math.floor(maxCompletionTokens) : deepReasoning ? REASONING_MAX_COMPLETION_TOKENS : DEFAULT_MAX_COMPLETION_TOKENS;
+
     // A reasoning model refuses the sampling parameters while it reasons; with the effort
     // switched off (GPT-5.1 and later) it takes them again, and the refusal fallback decides
     if (!reasoning || !reasoningEffort || reasoningEffort === 'none') {
@@ -733,6 +761,7 @@ export {
     DEFAULT_MODEL,
     DEFAULT_REASONING_EFFORT,
     DEFAULT_MAX_TOKENS,
+    DEFAULT_MAX_COMPLETION_TOKENS,
     DEFAULT_SYSTEM_PROMPT,
     DEFAULT_INSTRUCTIONS,
     REASONING_EFFORTS,

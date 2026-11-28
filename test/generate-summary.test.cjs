@@ -8,6 +8,7 @@ const {
     isReasoningModel,
     resetParameterCache,
     DEFAULT_MODEL,
+    DEFAULT_MAX_COMPLETION_TOKENS,
     DEFAULT_SYSTEM_PROMPT,
     DEFAULT_INSTRUCTIONS
 } = require('@postalsys/email-ai-tools/lib/generate-summary');
@@ -403,6 +404,83 @@ describe('generateSummary', () => {
         mock.clearRequests();
         await generateSummary(simpleMessage, 'test-token', Object.assign({}, opts, { gptModel: 'gpt-4o' }));
         assert.equal(mock.requests.length, 3, 'another model starts afresh');
+    });
+
+    // Nothing bounded the answer: the prompt budget is not a limit on what the model writes, and
+    // text in the message can ask it for an essay the operator pays for
+    it('limits the tokens the answer may take', async () => {
+        mock.setHandler(() => chatResponse(summaryResult));
+        const sent = async opts => {
+            mock.clearRequests();
+            await generateSummary(simpleMessage, 'test-token', Object.assign({ baseApiUrl: mock.url }, opts));
+            return mock.requests[0].body.max_completion_tokens;
+        };
+
+        assert.equal(await sent({}), DEFAULT_MAX_COMPLETION_TOKENS);
+        assert.equal(DEFAULT_MAX_COMPLETION_TOKENS, 4000);
+        assert.equal(await sent({ gptModel: 'gpt-4.1' }), 4000);
+        assert.equal(await sent({ reasoningEffort: 'low' }), 4000);
+        // reasoning tokens count against the limit
+        for (const reasoningEffort of ['medium', 'high', 'xhigh', 'max']) {
+            assert.equal(await sent({ reasoningEffort }), 16000, reasoningEffort);
+        }
+        assert.equal(await sent({ maxCompletionTokens: 900 }), 900);
+        assert.equal(await sent({ maxCompletionTokens: '1200.7', reasoningEffort: 'high' }), 1200);
+        for (const maxCompletionTokens of [0, -5, '', null, 'many']) {
+            assert.equal(await sent({ maxCompletionTokens }), 4000, String(maxCompletionTokens));
+        }
+    });
+
+    // A server that predates the newer name still bounds the answer under the older one
+    it('falls back to max_tokens on a backend that refuses max_completion_tokens, and remembers it', async () => {
+        mock.setHandler((req, body) =>
+            'max_completion_tokens' in body
+                ? errorResponse(400, 'Unrecognized request argument supplied: max_completion_tokens', 'invalid_request_error')
+                : chatResponse(summaryResult)
+        );
+
+        const { result } = await generateSummary(simpleMessage, 'test-token', { baseApiUrl: mock.url, maxCompletionTokens: 900 });
+        assert.equal(result.summary, 'A test email greeting.');
+        assert.equal(mock.requests.length, 2);
+        assert.equal(mock.requests[1].body.max_tokens, 900);
+        assert.ok(!('max_completion_tokens' in mock.requests[1].body));
+        assert.deepEqual(mock.requests[1].body.response_format, { type: 'json_object' });
+
+        mock.clearRequests();
+        await generateSummary(simpleMessage, 'test-token', { baseApiUrl: mock.url });
+        assert.equal(mock.requests.length, 1, 'the refusal is remembered');
+        assert.equal(mock.requests[0].body.max_tokens, 4000);
+        assert.ok(!('max_completion_tokens' in mock.requests[0].body));
+    });
+
+    it('goes without an answer limit on a backend that refuses both names', async () => {
+        mock.setHandler((req, body) => {
+            for (const name of ['max_completion_tokens', 'max_tokens']) {
+                if (name in body) {
+                    return errorResponse(400, 'Unsupported parameter.', 'unsupported_parameter', name);
+                }
+            }
+            return chatResponse(summaryResult);
+        });
+
+        await generateSummary(simpleMessage, 'test-token', { baseApiUrl: mock.url });
+        assert.equal(mock.requests.length, 3);
+        assert.ok(!('max_completion_tokens' in mock.requests[2].body));
+        assert.ok(!('max_tokens' in mock.requests[2].body));
+
+        mock.clearRequests();
+        await generateSummary(simpleMessage, 'test-token', { baseApiUrl: mock.url });
+        assert.equal(mock.requests.length, 1);
+        assert.ok(!('max_tokens' in mock.requests[0].body));
+    });
+
+    it('reports an answer the limit cut short', async () => {
+        mock.setHandler(() => chatResponse('{"summary": "An answer that never', { finishReason: 'length' }));
+
+        await assert.rejects(generateSummary(simpleMessage, 'test-token', { baseApiUrl: mock.url }), err => {
+            assert.equal(err.finishReason, 'length');
+            return true;
+        });
     });
 
     it('drops every parameter one refusal names', async () => {
