@@ -44,7 +44,13 @@ which dependencies this library may use.
   (`isReasoningModel()`) get `reasoning_effort: "low"` unless told otherwise.
 - `src/lib/visible-text.ts` - drops hidden elements, scripts, styles and comments
   from HTML and invisible characters from text, so the model reads what the
-  recipient sees.
+  recipient sees. Hiding is read from `style` attributes and from the message's
+  own style sheets, weighed as the cascade does (specificity, sheet order, the style
+  attribute, then `!important`); weighing them in sheet order alone let a sender hide
+  text every reader sees. `css-what` parses each selector once for the allow check,
+  the cost estimate, the specificity and `css-select`; no pseudo-classes or sibling
+  combinators; matched lazily under a work budget. The parser stops at `MAX_NESTING`
+  (500) levels, which bounds its quadratic stack and every recursive walk.
 - `src/lib/signals.ts` - checks run in code before the model sees the email
   (executable attachments, link text naming another host than its target,
   lookalike domains, display name and reply address mismatches, verified
@@ -166,7 +172,7 @@ Prettier options live in `.prettierrc.cjs`. CI (`.github/workflows/test.yaml`) r
 - **Pins:** never add or upgrade to an ESM-only dependency. Hold the last
   CommonJS major in `.ncurc.cjs` (`reject` or `target`) with a one-line comment
   explaining why; `npm run update` honors it. `nanoid`, `htmlparser2` (10.x),
-  `domutils` (3.x) and `dom-serializer` (2.x) are
+  `domutils` (3.x), `dom-serializer` (2.x), `css-select` (5.x) and `css-what` (6.x) are
   rejected; `undici` is held to the 7.x line by `target` (8.x requires
   Node >= 22.19). When `npm run update` proposes an upgrade, confirm
   `npm run test:cjs` still passes before accepting it.

@@ -180,6 +180,26 @@ const RISK_MAX = 5;
 const MAX_TEXT_LENGTH = 1000;
 const MAX_LIST_LENGTH = 50;
 
+// What a custom instruction set adds to the answer is bounded the same way at every level, and
+// in how far it nests and how many properties an object has: text in the message can ask the
+// model for more of anything
+const MAX_DEPTH = 4;
+const MAX_KEYS = 50;
+
+// The properties the default instructions ask for. With those instructions nothing else is
+// passed on: a property the model was not asked for is one the message asked for, and a
+// consumer reading "verified": true beside the risk score cannot tell who wrote it. Each property
+// lists the keys of the object it holds, or of every entry of the list it holds, and null when it
+// holds a single value. The risk signals are written by code after this, never by the model
+const DOCUMENTED: Record<string, string[] | null> = {
+    summary: null,
+    sentiment: null,
+    shouldReply: null,
+    riskAssessment: ['risk', 'assessment'],
+    events: ['description', 'type', 'startTime', 'endTime', 'location'],
+    actions: ['description', 'dueDate']
+};
+
 // The answer is paid for by the token and nothing in the request bounded it: the documented
 // object takes a few hundred tokens, and text in the message can ask for an essay. Reasoning
 // tokens count against the same limit, so a model told to reason harder gets more room
@@ -388,24 +408,6 @@ function parseJsonObject(output: string): Record<string, any> {
     return value;
 }
 
-function walkAndRemoveNull(branch: any): void {
-    if (typeof branch !== 'object' || !branch) {
-        return;
-    }
-    for (const key of Object.keys(branch)) {
-        const subBranch = branch[key];
-        if (Array.isArray(subBranch)) {
-            for (const entry of subBranch) {
-                walkAndRemoveNull(entry);
-            }
-        } else if (subBranch && typeof subBranch === 'object') {
-            walkAndRemoveNull(subBranch);
-        } else if (!['boolean', 'string', 'number'].includes(typeof subBranch) || subBranch === '') {
-            delete branch[key];
-        }
-    }
-}
-
 function setOrDelete(obj: Record<string, unknown>, key: string, value: unknown): void {
     if (value === undefined || value === null || value === '') {
         delete obj[key];
@@ -446,16 +448,77 @@ function toBoolean(value: unknown): boolean | null {
     return null;
 }
 
+function keepKeys(obj: Record<string, unknown>, keys: string[]): void {
+    for (const key of Object.keys(obj)) {
+        if (!keys.includes(key)) {
+            delete obj[key];
+        }
+    }
+}
+
+// Drops everything DOCUMENTED does not list, at every level it describes
+function keepDocumented(values: Record<string, any>): void {
+    keepKeys(values, Object.keys(DOCUMENTED));
+    for (const [key, keys] of Object.entries(DOCUMENTED)) {
+        if (keys && values[key] && typeof values[key] === 'object') {
+            for (const entry of ([] as Array<Record<string, unknown>>).concat(values[key])) {
+                keepKeys(entry, keys);
+            }
+        }
+    }
+}
+
+/**
+ * Bounds a parsed value in place: text is trimmed and cut, a list and the properties of an object
+ * are held to a count, and whatever nests deeper than a consumer would read is dropped without
+ * being walked. A property that is null or empty goes, and so does "__proto__" at every level, so
+ * the result is safe to merge
+ *
+ * @returns The value, or undefined for one that nests too deep
+ */
+function boundValue(value: unknown, depth: number): unknown {
+    if (typeof value === 'string') {
+        return freeText(value);
+    }
+    if (!value || typeof value !== 'object') {
+        return value;
+    }
+    if (depth >= MAX_DEPTH) {
+        return undefined;
+    }
+    if (Array.isArray(value)) {
+        value.length = Math.min(value.length, MAX_LIST_LENGTH);
+        for (let i = 0; i < value.length; i++) {
+            value[i] = boundValue(value[i], depth + 1);
+        }
+        return value;
+    }
+    const obj = value as Record<string, unknown>;
+    let kept = 0;
+    for (const key of Object.keys(obj)) {
+        const bounded = key === '__proto__' || kept >= MAX_KEYS ? undefined : boundValue(obj[key], depth + 1);
+        if (bounded === undefined || bounded === null || bounded === '') {
+            delete obj[key];
+        } else {
+            obj[key] = bounded;
+            kept++;
+        }
+    }
+    return obj;
+}
+
 /**
  * Brings the properties the default instructions ask for into their documented shape, and drops
  * a value that cannot be made to fit. Properties a custom instruction set adds are passed on as
- * they came, less null and empty values
+ * they came, less null and empty values and within the bounds of boundValue(). With the default
+ * instructions there are no such properties, and anything undocumented is dropped
  *
  * @param values - Parsed model output
+ * @param documentedOnly - Whether the default instructions were used
  * @returns The same object, normalized in place
  */
-function normalizeResult(values: Record<string, any>): SummaryResult {
-    walkAndRemoveNull(values);
+function normalizeResult(values: Record<string, any>, documentedOnly: boolean): SummaryResult {
+    boundValue(values, 0);
 
     if ('sentiment' in values) {
         const sentiment = asText(values.sentiment).trim().toLowerCase();
@@ -492,11 +555,20 @@ function normalizeResult(values: Record<string, any>): SummaryResult {
             const list = ([] as any[])
                 .concat(values[key])
                 .filter(entry => entry && typeof entry === 'object' && !Array.isArray(entry))
-                .slice(0, MAX_LIST_LENGTH)
-                .map(normalizeEntry)
+                .map(entry => {
+                    normalizeEntry(entry);
+                    if (documentedOnly) {
+                        keepKeys(entry, DOCUMENTED[key]!);
+                    }
+                    return entry;
+                })
                 .filter(entry => Object.keys(entry).length);
             setOrDelete(values, key, list.length ? list : null);
         }
+    }
+
+    if (documentedOnly) {
+        keepDocumented(values);
     }
 
     return values;
@@ -718,7 +790,7 @@ async function generateSummary(
 
     let result: SummaryResult;
     try {
-        result = normalizeResult(parseJsonObject(output));
+        result = normalizeResult(parseJsonObject(output), instructions === DEFAULT_INSTRUCTIONS);
     } catch (err) {
         const error: SummaryError = new Error('Failed to parse output from OpenAI API', { cause: err });
         error.textContent = output;

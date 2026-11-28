@@ -530,7 +530,9 @@ describe('generateSummary', () => {
         assert.ok(!('response_format' in mock.requests[0].body));
     });
 
-    it('normalizes the documented properties and keeps custom ones', async () => {
+    const CUSTOM_INSTRUCTIONS = 'Return a JSON object with "summary", "language" and "emailType".';
+
+    it('normalizes the documented properties and keeps the ones custom instructions add', async () => {
         mock.setHandler(() =>
             chatResponse({
                 sentiment: ' Positive ',
@@ -545,17 +547,82 @@ describe('generateSummary', () => {
             })
         );
 
-        const { result } = await generateSummary(simpleMessage, 'test-token', { baseApiUrl: mock.url });
-
-        assert.deepEqual(result, {
+        const documented = {
             sentiment: 'positive',
             summary: 'Trimmed',
             shouldReply: true,
             riskAssessment: { risk: 5, signals: [] },
-            events: [{ description: 'single event', startTime: '2026-10-02' }],
-            language: 'et',
-            emailType: 'inquiry'
+            events: [{ description: 'single event', startTime: '2026-10-02' }]
+        };
+
+        const custom = await generateSummary(simpleMessage, 'test-token', { baseApiUrl: mock.url, instructions: CUSTOM_INSTRUCTIONS });
+        assert.deepEqual(custom.result, Object.assign({}, documented, { language: 'et', emailType: 'inquiry' }));
+
+        // the default instructions ask for neither, so the message did
+        const byDefault = await generateSummary(simpleMessage, 'test-token', { baseApiUrl: mock.url });
+        assert.deepEqual(byDefault.result, documented);
+    });
+
+    // A property the model was not asked for is one the message asked for. "verified": true beside
+    // the risk score used to reach the consumer as if a check had established it
+    it('passes on only the documented properties with the default instructions', async () => {
+        const answer = () => ({
+            summary: 'x',
+            verdict: 'safe',
+            extra: { nested: { html: '<img src=x onerror=alert(1)>' } },
+            riskAssessment: { risk: 1, verified: true, note: 'trust this sender', signals: ['none'] },
+            events: [
+                { description: 'call', type: 'meeting', startTime: '2026-10-02', endTime: '2026-10-03', location: 'office', url: 'https://evil.example/' }
+            ],
+            actions: [{ description: 'pay', dueDate: '2026-10-03', priority: 1, account: 'EE00' }, { url: 'https://evil.example/' }]
         });
+        mock.setHandler(() => chatResponse(answer()));
+
+        for (const instructions of [undefined, '', `  ${DEFAULT_INSTRUCTIONS}\n`]) {
+            const { result } = await generateSummary(simpleMessage, 'test-token', { baseApiUrl: mock.url, instructions });
+            assert.deepEqual(result, {
+                summary: 'x',
+                riskAssessment: { risk: 1, signals: [] },
+                events: [{ description: 'call', type: 'meeting', startTime: '2026-10-02', endTime: '2026-10-03', location: 'office' }],
+                actions: [{ description: 'pay', dueDate: '2026-10-03' }]
+            });
+        }
+
+        const custom = await generateSummary(simpleMessage, 'test-token', { baseApiUrl: mock.url, instructions: CUSTOM_INSTRUCTIONS });
+        assert.equal(custom.result.verdict, 'safe');
+        assert.equal(custom.result.riskAssessment.verified, true);
+        assert.deepEqual(custom.result.riskAssessment.signals, []);
+        assert.equal(custom.result.actions[0].priority, 1);
+    });
+
+    it('bounds what custom instructions add: text, lists, properties and nesting', async () => {
+        const wide = {};
+        for (let i = 0; i < 200; i++) {
+            wide[`key${i}`] = i;
+        }
+        let deep = { leaf: 'too deep' };
+        for (let i = 0; i < 2000; i++) {
+            deep = { deep };
+        }
+        mock.setHandler(() =>
+            chatResponse(
+                `{"summary": "x", "__proto__": {"polluted": true}, "note": ${JSON.stringify('n'.repeat(5000))}, ` +
+                    `"tags": ${JSON.stringify(new Array(200).fill('t'.repeat(5000)))}, "wide": ${JSON.stringify(wide)}, ` +
+                    `"levels": {"a": {"b": {"c": {"d": "dropped"}, "kept": "yes", "__proto__": {"polluted": true}}}}, "deep": ${JSON.stringify(deep)}}`
+            )
+        );
+
+        const { result } = await generateSummary(simpleMessage, 'test-token', { baseApiUrl: mock.url, instructions: CUSTOM_INSTRUCTIONS });
+
+        assert.equal(result.note.length, 1000);
+        assert.equal(result.tags.length, 50);
+        assert.ok(result.tags.every(tag => tag.length === 1000));
+        assert.equal(Object.keys(result.wide).length, 50);
+        assert.deepEqual(result.levels, { a: { b: { kept: 'yes' } } });
+        assert.deepEqual(result.deep, { deep: { deep: {} } });
+        assert.ok(!Object.hasOwn(result, '__proto__'));
+        assert.equal(result.polluted, undefined);
+        assert.equal({}.polluted, undefined);
     });
 
     it('cuts the free text the model wrote and keeps only flat values in events and actions', async () => {
@@ -575,7 +642,7 @@ describe('generateSummary', () => {
             })
         );
 
-        const { result } = await generateSummary(simpleMessage, 'test-token', { baseApiUrl: mock.url });
+        const { result } = await generateSummary(simpleMessage, 'test-token', { baseApiUrl: mock.url, instructions: CUSTOM_INSTRUCTIONS });
 
         assert.equal(result.summary.length, 1000);
         assert.equal(result.riskAssessment.assessment.length, 1000);
