@@ -330,7 +330,7 @@ const COLLAPSE_UNDOING = [
 
 // A length of zero that holds whatever the box sits in. A percentage is resolved against the parent
 // and becomes auto when the parent's height is, which is the usual case
-const isAbsoluteZero = (value: string | undefined): boolean => /^0(?:\.0*)?(?:px|pt|pc|em|rem|ex|ch|cm|mm|in|q|vh|vw|vmin|vmax)?$/.test(value || '');
+const isAbsoluteZero = (value: string | undefined): boolean => /^(?:0+(?:\.0+)?|\.0+)(?:px|pt|pc|em|rem|ex|ch|cm|mm|in|q|vh|vw|vmin|vmax)?$/.test(value || '');
 
 const OVERFLOW_KEYWORDS = new Set(['visible', 'hidden', 'clip', 'scroll', 'auto', 'overlay']);
 
@@ -359,7 +359,12 @@ function overflowY(applied: Declarations): string {
  * again or draws the clipping out, no vertical padding (overflow clips at the padding edge, so text
  * shows in the padding) and a vertical overflow that resolves to hidden or clip
  */
-function isCollapsed(applied: Declarations, style: Map<string, string>, element: HtmlElement): boolean {
+function isCollapsed(applied: Declarations, style: Map<string, string>, element: HtmlElement, vertical: boolean): boolean {
+    // in a vertical writing mode, its own or inherited, the height is the inline size and inline
+    // padding is vertical, both of which content shows through
+    if (vertical) {
+        return false;
+    }
     if (UNCOLLAPSIBLE_TAGS.has(element.name)) {
         return false;
     }
@@ -369,10 +374,6 @@ function isCollapsed(applied: Declarations, style: Map<string, string>, element:
         return false;
     }
     if ((style.has('min-height') && !isAbsoluteZero(style.get('min-height'))) || COLLAPSE_UNDOING.some(property => style.has(property))) {
-        return false;
-    }
-    // in a vertical writing mode the height is the inline size, which content sets again
-    if (style.has('writing-mode') && style.get('writing-mode') !== 'horizontal-tb') {
         return false;
     }
     for (const property of PADDING_PROPERTIES) {
@@ -386,7 +387,11 @@ function isCollapsed(applied: Declarations, style: Map<string, string>, element:
 
 // A font size that hides text: zero in any unit, or below a pixel with a unit. A number without a
 // unit is read only in quirks mode, and a webmail shows the message in its own standards-mode page
-const isHidingFontSize = (value: string): boolean => /^0(?:\.0*)?(?:[a-z]+|%)?$/.test(value) || /^0?\.\d+(?:px|pt)$/.test(value);
+// A zero as CSS writes one (a digit after any dot), in a length unit it knows or as a percentage
+const isHidingFontSize = (value: string): boolean =>
+    /^(?:0+(?:\.0+)?|\.0+)(?:px|pt|pc|em|rem|ex|ch|cap|ic|lh|rlh|cm|mm|in|q|vh|vw|vmin|vmax|vb|vi|svh|svw|lvh|lvw|dvh|dvw|cqw|cqh|cqi|cqb|cqmin|cqmax|%)?$/.test(
+        value
+    ) || /^0?\.\d+(?:px|pt)$/.test(value);
 
 /**
  * The font size as it resolves: the longhand and the font shorthand in the order they apply. The
@@ -399,11 +404,39 @@ function fontSize(applied: Declarations): string {
         if (property === 'font-size') {
             size = value;
         } else if (property === 'font') {
-            const first = value.split(/[\s/]+/).find(token => /^[\d.]/.test(token));
-            size = first && isHidingFontSize(first) ? first : 'set';
+            size = hidingFontShorthand(value) ? '0' : 'set';
         }
     }
     return size;
+}
+
+// What may come before the size in the font shorthand
+const FONT_PREFIX =
+    /^(?:normal|italic|oblique|small-caps|bold|bolder|lighter|ultra-condensed|extra-condensed|condensed|semi-condensed|semi-expanded|expanded|extra-expanded|ultra-expanded|[1-9]\d{0,2}|1000)$/;
+
+/**
+ * Whether a font shorthand is a valid one with a hiding size: style, variant, weight and stretch
+ * keywords, then the size (with a line height after a "/"), then at least one family. Anything else
+ * is either a size that shows text or a declaration a browser rejects, and both keep the text here
+ */
+function hidingFontShorthand(value: string): boolean {
+    const tokens = value.split(/\s+/).filter(Boolean);
+    const at = tokens.findIndex(token => !FONT_PREFIX.test(token));
+    if (at < 0) {
+        return false;
+    }
+    const [size, lineHeight] = tokens[at].split('/');
+    const rest = tokens.slice(at + 1);
+    if (lineHeight === '' || (lineHeight === undefined && rest[0] && rest[0].startsWith('/'))) {
+        rest.shift();
+    }
+    // every family is a name (an identifier, which starts with no digit) or a quoted string, which
+    // the declaration splitter left as a mark
+    const families = rest
+        .join(' ')
+        .split(',')
+        .map(family => family.trim());
+    return isHidingFontSize(size) && rest.length > 0 && families.every(family => /^(?:[a-z_\u0001\u0080-\uffff]|-[a-z_\u0080-\uffff])/i.test(family));
 }
 
 /**
@@ -416,7 +449,7 @@ function fontSize(applied: Declarations): string {
  * reader counts: negative positions, indents and colors depend on other properties, so they are
  * left alone rather than dropping text the reader sees
  */
-function hiding(declared: Declarations, element: HtmlElement, hiddenAttributeTrusted: boolean): '' | 'final' | 'inherited' | 'collapsed' {
+function hiding(declared: Declarations, element: HtmlElement, hiddenAttributeTrusted: boolean, vertical: boolean): '' | 'final' | 'inherited' | 'collapsed' {
     // "all" sets every property again, so only what comes after the last one applies, and it is an
     // author display value that overrides the hidden attribute
     const reset = declared.map(([property]) => property).lastIndexOf('all');
@@ -434,11 +467,11 @@ function hiding(declared: Declarations, element: HtmlElement, hiddenAttributeTru
         // the hidden attribute is a user agent rule, which an author display value overrides
         (hiddenAttribute && !style.has('display')) ||
         // a display:contents element draws no box, and its opacity hides nothing
-        (/^(?:0+(?:\.0*)?|\.0+)%?$/.test(value('opacity')) && value('display') !== 'contents')
+        (/^(?:0+(?:\.0+)?|\.0+)%?$/.test(value('opacity')) && value('display') !== 'contents')
     ) {
         return 'final';
     }
-    if (isCollapsed(applied, style, element)) {
+    if (isCollapsed(applied, style, element, vertical)) {
         return 'collapsed';
     }
     if (value('visibility') === 'hidden' || value('visibility') === 'collapse' || isHidingFontSize(fontSize(applied))) {
@@ -731,10 +764,16 @@ function readStyle(parsed: ParsedDocument): StyleTrust {
     ) {
         return unread(parsed);
     }
-    // an at-rule, an @import, an escape or more rules than are read (see sheetRules())
-    const read = sheetRules(parsed.css);
-    if (!read) {
-        return unread(parsed);
+    // an at-rule, an @import, an escape or more rules than are read (see sheetRules()). Each style
+    // element is a sheet of its own: a comment or a selector left open at the end of one ends there,
+    // and joined to the next it would take that one's first rule with it
+    const read: SheetRule[] = [];
+    for (const sheet of parsed.sheets) {
+        const rules = sheetRules(textContent(sheet));
+        if (!rules || read.length + rules.length > MAX_HIDING_RULES) {
+            return unread(parsed);
+        }
+        read.push(...rules);
     }
     const rules: HidingRule[] = [];
     let work = 0;
@@ -897,6 +936,9 @@ const SCRIPTING_DEPENDENT = 'noscript';
  * - the comments are the parser's own, so a "<!--" inside an attribute value or a raw text element,
  *   which is no comment to a browser, is never taken for one
  */
+// What JavaScript takes as whitespace and HTML does not
+const NON_ASCII_SPACE = /[^\S \t\n\f\r]/;
+
 /** What gather() finds: the parse, less the document and the joined sheet text */
 type Gathered = Omit<ParsedDocument, 'document' | 'truncated' | 'css'>;
 
@@ -946,6 +988,15 @@ function gather(document: HtmlDocument, builder: TreeBuilder): Gathered {
         found.elements++;
         found.maxDepth = Math.max(found.maxDepth, builder.depths.get(node) ?? 0);
         const attribs = node.attribs;
+        if (Object.values(attribs).some(value => NON_ASCII_SPACE.test(value))) {
+            // a browser splits a class list (and a ~= match) at ASCII whitespace only, the matcher
+            // here at any: a no-break space between two names is one name to a browser
+            found.unreadableStyle = true;
+        }
+        if (node.name === 'template' && ('shadowrootmode' in attribs || 'shadowroot' in attribs)) {
+            // a declarative shadow root, whose own sheets outrank the document's "!important" ones
+            found.unreadableStyle = true;
+        }
         if (!found.mixedCaseNames && (/[A-Z]/.test(attribs.class || '') || /[A-Z]/.test(attribs.id || ''))) {
             // a class or id a quirks-mode document matches whatever the case, a standards-mode one not
             found.mixedCaseNames = true;
@@ -1152,6 +1203,7 @@ class Walk {
     private readonly trust: StyleTrust;
     private readonly appliedCache = new Map<HtmlElement, Declarations>();
     private readonly reachCache = new Map<HtmlElement, Reach>();
+    private readonly verticalElements = new WeakSet<HtmlElement>();
 
     constructor(trust: StyleTrust) {
         this.trust = trust;
@@ -1210,8 +1262,28 @@ class Walk {
         return reach;
     }
 
+    // Whether the element is in a vertical writing mode: its own, or the one it inherits. The walk
+    // reaches a parent before its children, so the parent's is known. An "all" after the last
+    // writing-mode leaves it unknown, which counts as vertical: no box is then taken as collapsed
+    private isVertical(element: HtmlElement, declared: Declarations): boolean {
+        let mode: string | null = null;
+        for (const [property, value] of declared) {
+            if (property === 'writing-mode') {
+                mode = value;
+            } else if (property === 'all') {
+                mode = 'unknown';
+            }
+        }
+        const vertical = mode === null ? !!element.parent && this.verticalElements.has(element.parent as HtmlElement) : mode !== 'horizontal-tb';
+        if (vertical) {
+            this.verticalElements.add(element);
+        }
+        return vertical;
+    }
+
     isHidden(element: HtmlElement): boolean {
-        const hidden = hiding(this.applied(element, false), element, this.trust.hiddenAttribute);
+        const declared = this.applied(element, false);
+        const hidden = hiding(declared, element, this.trust.hiddenAttribute, this.isVertical(element, declared));
         // an element whose hiding something inside it can undo is kept when something does: what is
         // left of its own text then reaches the model, rather than text a reader sees being taken
         // from it

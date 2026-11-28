@@ -523,6 +523,20 @@ describe('visibleHtml', () => {
             'all initial on a child': '<style>.a{visibility:hidden}.b{all:initial}</style><div class="a"><span class="b">VISIBLE6 child all</span></div>',
             'all revert': '<style>.a{visibility:hidden}.a{all:revert}</style><div class="a">VISIBLE4 revert</div>',
             'all over a collapsed box': '<style>.a{height:0;overflow:hidden}.b{all:unset}</style><div class="a b">VISIBLE3 all collapse</div>',
+            // reported by the sixteenth review
+            'a no-break space in a class list': "<style>.a{display:none}</style><div class='x&nbsp;a'>VISIBLE2 nbsp class</div>",
+            'an ideographic space in a ~= match': '<style>[class~=a]{display:none}</style><div class="x\u3000a">VISIBLE3</div>',
+            'a comment left open across sheets': "<style>.a{display:none}/*</style><style>.a{display:block}</style><div class='a'>VISIBLE1</div>",
+            'a selector left open across sheets': "<style>.a{display:none} .x</style><style>.a{display:block}</style><div class='a'>VISIBLE2</div>",
+            'a height of 0.': "<div style='height:0.;overflow:hidden'>VISIBLE5</div>",
+            'an opacity of 0. in a sheet': "<style>.a{opacity:0.}</style><div class='a'>VISIBLE7</div>",
+            'a font size in an unknown unit': "<style>.a{font-size:0foo}</style><div class='a'>VISIBLE8</div>",
+            'a font shorthand with no family': "<div style='font:0'>VISIBLE9</div>",
+            'a font shorthand with a zero weight': "<div style='font:0 0 Arial'>VISIBLE11</div>",
+            'inline padding in a vertical writing mode':
+                "<div style='writing-mode:vertical-rl'><div style='height:0;overflow:hidden;padding-inline:20px'>VISIBLE12 vertical</div></div>",
+            'a shadow host showing slotted text':
+                "<style>.a{display:none}</style><div class='a'><template shadowrootmode='open'><style>:host{display:block!important}</style><slot></slot></template>VISIBLE15 shadow host</div>",
             'a section inside noembed': '<noembed><!--[if mso]></noembed>VISIBLE<![endif]--></noembed>',
             'a paragraph quirks mode keeps open':
                 '<style>.t{display:none} .p > .t{display:block}</style><div><p class="p">a<table class="t"><tr><td>VISIBLE</td></tr></table></div>'
