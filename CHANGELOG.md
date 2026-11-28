@@ -1,5 +1,13 @@
 # Changelog
 
+## [3.0.9](https://github.com/postalsys/email-ai-tools/compare/v3.0.8...v3.0.9) (2026-11-28)
+
+
+### Bug Fixes
+
+* count an Outlook section's depth from where it sits, and trust no hidden attribute under a policy ([8255d42](https://github.com/postalsys/email-ai-tools/commit/8255d4295b68fd22b394de6e609842f1f18c9ad7))
+* count an Outlook section's depth from where it sits, and trust no hidden attribute under a policy ([1c6e316](https://github.com/postalsys/email-ai-tools/commit/1c6e31663a141054a512efb8de42c9119ffc9a8e))
+
 ## [3.0.8](https://github.com/postalsys/email-ai-tools/compare/v3.0.7...v3.0.8) (2026-11-28)
 
 
