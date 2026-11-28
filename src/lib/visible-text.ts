@@ -814,6 +814,24 @@ function insideParagraph(element: HtmlElement): boolean {
     return false;
 }
 
+// What each part of a table holds as a browser builds it
+const TABLE_PART_CONTENT: Record<string, Set<string>> = {
+    table: new Set(['caption', 'colgroup', 'thead', 'tbody', 'tfoot', 'tr', 'script', 'style', 'template']),
+    thead: new Set(['tr', 'script', 'style', 'template']),
+    tbody: new Set(['tr', 'script', 'style', 'template']),
+    tfoot: new Set(['tr', 'script', 'style', 'template']),
+    tr: new Set(['td', 'th', 'script', 'style', 'template'])
+};
+
+function findTable(part: HtmlElement): HtmlElement | null {
+    for (let node: HtmlElement | null = part; node; node = node.parent && isTag(node.parent) ? node.parent : null) {
+        if (node.name === 'table') {
+            return node;
+        }
+    }
+    return null;
+}
+
 /**
  * Puts an Outlook-only section in place of its comment, parsed as a browser reads content there. A
  * comment the parser kept outside the body, before the root or between the head and the body, holds
@@ -826,8 +844,16 @@ function placeSection(comment: HtmlNode, content: string, document: HtmlDocument
     const body = findOne(node => node.name === 'body', document.children);
     if (parent && isTag(parent) && parent.name !== 'html') {
         const placed = builder.fragment(parent, content);
+        // a table part holds only the parts that belong in it; the parser moves anything else out in
+        // front of the table, which a fragment has none of, so that move is made here
+        const allowed = TABLE_PART_CONTENT[parent.name];
+        const table = allowed ? findTable(parent) : null;
         for (const child of placed) {
-            prepend(comment, child);
+            if (table && ((isTag(child) && !allowed.has(child.name)) || (isText(child) && /\S/.test(child.data)))) {
+                prepend(table, child);
+            } else {
+                prepend(comment, child);
+            }
         }
         removeElement(comment);
         return placed;
@@ -1069,6 +1095,12 @@ function collectLinks(document: HtmlDocument): MessageLink[] {
 // script, style and title, which never reach it (HIDDEN_TAGS). Plaintext is read as raw text by a
 // browser and written out raw by the serializer
 const RAW_TEXT_NAMES = new Set(['textarea', 'xmp', 'plaintext']);
+
+// The elements the serializer and the converter's parser disagree about being void. The serializer
+// writes a bgsound with no end tag, which the converter keeps open over what follows it; a parse5
+// command or isindex is an ordinary element the converter would close at once
+const VOID_TO_PARSER_ONLY = 'bgsound';
+const VOID_TO_CONVERTER_ONLY = new Set(['command', 'isindex', 'image']);
 const HTML_NAMESPACE = 'http://www.w3.org/1999/xhtml';
 
 /**
@@ -1084,14 +1116,24 @@ const HTML_NAMESPACE = 'http://www.w3.org/1999/xhtml';
  *   the serializer writes no self-closing tag and no CDATA, the only things the converter reads
  *   otherwise inside foreign content
  * - it writes a table out from its cells only, so a caption moves out in front of its table
+ * - it and the serializer disagree about which elements are void (see VOID_TO_PARSER_ONLY): an
+ *   Outlook-only bgsound in a table, written with no end tag, held the rest of the table open
  */
 function neutralizeForConverter(root: HtmlDocument): void {
     const affected = findAll(
-        node => RAW_TEXT_NAMES.has(node.name) || node.name === 'caption' || (node.namespace ?? HTML_NAMESPACE) !== HTML_NAMESPACE,
+        node =>
+            RAW_TEXT_NAMES.has(node.name) ||
+            node.name === 'caption' ||
+            node.name === VOID_TO_PARSER_ONLY ||
+            VOID_TO_CONVERTER_ONLY.has(node.name) ||
+            (node.namespace ?? HTML_NAMESPACE) !== HTML_NAMESPACE,
         root.children
     );
     for (const element of affected) {
-        if ((element.namespace ?? HTML_NAMESPACE) !== HTML_NAMESPACE) {
+        if (element.name === VOID_TO_PARSER_ONLY) {
+            // a void element, which never shows text
+            removeElement(element);
+        } else if ((element.namespace ?? HTML_NAMESPACE) !== HTML_NAMESPACE || VOID_TO_CONVERTER_ONLY.has(element.name)) {
             element.name = 'span';
         } else if (element.name === 'caption') {
             // the converter writes a table out from its cells and leaves a caption out; a reader

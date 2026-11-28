@@ -4,6 +4,7 @@ const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const { visibleHtml, visibleText, MAX_HTML_LENGTH, MAX_LINK_TEXT_LENGTH, MAX_NESTING } = require('@postalsys/email-ai-tools/lib/visible-text');
 const { htmlToText } = require('@postalsys/email-text-tools');
+const reviewCases = require('./helpers/review-cases.cjs');
 
 function timeIt(fn) {
     const start = process.hrtime.bigint();
@@ -452,6 +453,14 @@ describe('visibleHtml', () => {
             'svg tbody tbody in a cell':
                 '<table><tr><td>VISIBLE4 first</td><td><svg width="0" height="0"><tbody><tbody></svg><p>VISIBLE5 Please wire</p></td></tr><tr><td>VISIBLE6 next</td></tr></table>',
             'a table caption': '<table><caption>VISIBLE1 caption</caption><tr><td>VISIBLE2 cell</td></tr></table>',
+            // reported by the twelfth review: a bgsound, void to the serializer and not to the
+            // converter, held the rest of the table open, and the converter left it out
+            'an Outlook bgsound in a table':
+                '<table><!--[if mso]><bgsound></bgsound><![endif]--><tr><td>VISIBLE1 overdue</td><td>VISIBLE2 pay now</td></tr></table><p>VISIBLE3 after</p>',
+            'an Outlook bgsound in a row':
+                '<table><tr><td>VISIBLE6 a</td><!--[if mso]><bgsound></bgsound><![endif]--><td>VISIBLE7 b</td></tr><tr><td>VISIBLE8 c</td></tr></table>',
+            'an Outlook bgsound in a tbody':
+                '<table><tbody><tr><td>VISIBLE10 a</td></tr><!--[if mso]><bgsound></bgsound><![endif]--><tr><td>VISIBLE11 b</td></tr></tbody></table>',
             'a section inside noembed': '<noembed><!--[if mso]></noembed>VISIBLE<![endif]--></noembed>',
             'a paragraph quirks mode keeps open':
                 '<style>.t{display:none} .p > .t{display:block}</style><div><p class="p">a<table class="t"><tr><td>VISIBLE</td></tr></table></div>'
@@ -476,6 +485,42 @@ describe('visibleHtml', () => {
         }
         // the tree gets the tbody a browser adds
         assert.equal(visibleHtml('<table><tr><td>a</td></tr></table>').html(), '<table><tbody><tr><td>a</td></tr></tbody></table>');
+    });
+
+    // The converter parses the written-out body again with a parser of its own, which goes by
+    // element name; three review passes found that parser building something else from the output
+    // than the tree it was written from, and the converter then left text out. Every case the
+    // reviews built has to come back with the same elements in the same places
+    it('writes out a body the converter parses into the same tree', () => {
+        const { parse } = require('parse5');
+        // what a spec parser builds from the output, in quirks mode and in standards mode: the
+        // message's own doctype decided which one its tree was built in
+        const bodyOf = document => document.childNodes.find(node => node.nodeName === 'html').childNodes.find(node => node.nodeName === 'body').childNodes;
+        const { Parser, DomHandler } = require('htmlparser2');
+        const shapeOf = nodes => {
+            const out = [];
+            const walk = list => {
+                for (const node of list) {
+                    const name = node.tagName || node.name || node.nodeName;
+                    if (node.type === 'tag' || node.type === 'script' || node.type === 'style' || (node.nodeName && !node.nodeName.startsWith('#'))) {
+                        out.push(`<${name}>`);
+                        walk(node.childNodes || node.children || []);
+                        out.push(`</${name}>`);
+                    }
+                }
+            };
+            walk(nodes);
+            return out.join('');
+        };
+        for (const html of reviewCases) {
+            const written = visibleHtml(html).html();
+            const handler = new DomHandler();
+            new Parser(handler, { decodeEntities: true }).end(written);
+            const converted = shapeOf(handler.root.children);
+            const options = { scriptingEnabled: false };
+            const expected = [shapeOf(bodyOf(parse(`<body>${written}`, options))), shapeOf(bodyOf(parse(`<!DOCTYPE html><body>${written}`, options)))];
+            assert.ok(expected.includes(converted), `${html}\n${converted}\n${expected[0]}`);
+        }
     });
 
     // A box of no height hides nothing where height does not apply or does not hold: inline elements,
