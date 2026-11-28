@@ -168,6 +168,9 @@ const HIDING_PROPERTIES = new Set([
     'flex-grow',
     '-webkit-box-flex',
     '-webkit-box-flex-group',
+    // shorthands that set what the check reads: the font size, and every property at once
+    'font',
+    'all',
     ...PADDING_PROPERTIES
 ]);
 
@@ -177,6 +180,10 @@ const HIDING_IN_TEXT = new RegExp(`(?:^|[{;\\s"'])(?:${[...HIDING_PROPERTIES].jo
 // Whether style text nothing here reads rule by rule sets what the hiding check reads. A backslash
 // counts too: CSS allows escapes in a property name, which no check here decodes
 const mentionsHiding = (text: string): boolean => text.includes('\\') || HIDING_IN_TEXT.test(text);
+
+// What a string or a url() becomes in a split declaration: no hiding value holds one, so a value
+// with one in it never reads as hiding
+const STRING_MARK = ' \u0001 ';
 
 /**
  * Splits a declaration list where CSS does: at a ";" outside every bracket, string and url().
@@ -195,16 +202,18 @@ function splitDeclarations(input: string): Array<{ text: string; invalid: boolea
         if (noise !== i) {
             // a string cut by a line break stops short of its closing quote
             invalid = invalid || ((char === '"' || char === "'") && input[noise - 1] !== char);
-            current += ' ';
+            // a string is no part of any hiding value: "display:none 'x'" is a declaration a browser
+            // rejects, so it must not read as "none". A comment only separates
+            current += char === '/' ? ' ' : STRING_MARK;
             i = noise;
             continue;
         }
         if ((char === 'u' || char === 'U') && /^url\(\s*[^\s"')]/i.test(input.substring(i, i + 8))) {
             let j = input.indexOf('(', i) + 1;
             while (j < input.length && input[j] !== ')') {
-                j += input[j] === '\\\\' ? 2 : 1;
+                j += input[j] === '\\' ? 2 : 1;
             }
-            current += ' ';
+            current += STRING_MARK;
             i = j + 1;
             continue;
         }
@@ -250,7 +259,7 @@ function declarations(input: string): Declarations {
 // element that is hidden by one of them shows when something inside it sets the property itself.
 // A negative text indent is not among the hiding properties at all: it moves the first line only,
 // and how much of the text that line holds depends on the font and the width, which are unknown
-const INHERITED_HIDING = new Set(['visibility', 'font-size']);
+const INHERITED_HIDING = new Set(['visibility', 'font-size', 'font', 'all']);
 
 // Elements that set the font size again by the browser's own style: a table in a document without a
 // doctype, and form controls in any
@@ -380,6 +389,24 @@ function isCollapsed(applied: Declarations, style: Map<string, string>, element:
 const isHidingFontSize = (value: string): boolean => /^0(?:\.0*)?(?:[a-z]+|%)?$/.test(value) || /^0?\.\d+(?:px|pt)$/.test(value);
 
 /**
+ * The font size as it resolves: the longhand and the font shorthand in the order they apply. The
+ * shorthand sets the size whatever else it says, so it hides only when its own size is a hiding
+ * one ("font:0 Arial"); a system font such as "menu" sets one too
+ */
+function fontSize(applied: Declarations): string {
+    let size = '';
+    for (const [property, value] of applied) {
+        if (property === 'font-size') {
+            size = value;
+        } else if (property === 'font') {
+            const first = value.split(/[\s/]+/).find(token => /^[\d.]/.test(token));
+            size = first && isHidingFontSize(first) ? first : 'set';
+        }
+    }
+    return size;
+}
+
+/**
  * How an element is hidden by what applies to it, the last value for a property winning (see
  * appliedDeclarations() for the order). "final" when nothing inside it can show text again: no
  * display, the hidden attribute, an opacity of zero, which a child's own cannot raise. "inherited" when
@@ -389,8 +416,12 @@ const isHidingFontSize = (value: string): boolean => /^0(?:\.0*)?(?:[a-z]+|%)?$/
  * reader counts: negative positions, indents and colors depend on other properties, so they are
  * left alone rather than dropping text the reader sees
  */
-function hiding(applied: Declarations, element: HtmlElement, hiddenAttributeTrusted: boolean): '' | 'final' | 'inherited' | 'collapsed' {
-    const hiddenAttribute = hiddenAttributeTrusted && 'hidden' in element.attribs;
+function hiding(declared: Declarations, element: HtmlElement, hiddenAttributeTrusted: boolean): '' | 'final' | 'inherited' | 'collapsed' {
+    // "all" sets every property again, so only what comes after the last one applies, and it is an
+    // author display value that overrides the hidden attribute
+    const reset = declared.map(([property]) => property).lastIndexOf('all');
+    const applied = reset < 0 ? declared : declared.slice(reset + 1);
+    const hiddenAttribute = hiddenAttributeTrusted && reset < 0 && 'hidden' in element.attribs;
     if (!applied.length) {
         // most elements: no rule matched and no style attribute
         return hiddenAttribute ? 'final' : '';
@@ -410,7 +441,7 @@ function hiding(applied: Declarations, element: HtmlElement, hiddenAttributeTrus
     if (isCollapsed(applied, style, element)) {
         return 'collapsed';
     }
-    if (value('visibility') === 'hidden' || value('visibility') === 'collapse' || isHidingFontSize(value('font-size'))) {
+    if (value('visibility') === 'hidden' || value('visibility') === 'collapse' || isHidingFontSize(fontSize(applied))) {
         return 'inherited';
     }
     return '';

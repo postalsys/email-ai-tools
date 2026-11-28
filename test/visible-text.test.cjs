@@ -508,6 +508,21 @@ describe('visibleHtml', () => {
             'a flex grow':
                 '<div style="display:flex;flex-direction:column;height:80px"><div style="height:0;overflow:hidden;flex-grow:1">VISIBLE10</div></div>',
             'opacity at five percent': '<style>.x{opacity:0.05}</style><div class="x">VISIBLE25</div>',
+            // reported by the fifteenth review: strings and urls after a hiding value, and the font and
+            // all shorthands
+            'a url after none in a sheet': '<style>.a{display:none url(x)}</style><div class="a">VISIBLE7 url sheet</div>',
+            'a string after none in a sheet': '<style>.a{display:none \'x\'}</style><div class="a">VISIBLE4 sheet</div>',
+            'a string after opacity 0': '<style>.a{opacity:0 \'x\'}</style><div class="a">VISIBLE8 op</div>',
+            'a url after font-size 0': '<style>.a{font-size:0 url(x)}</style><div class="a">VISIBLE10 fs url</div>',
+            'a url after visibility hidden inline': '<div style="visibility:hidden url(a)">VISIBLE6 vis</div>',
+            'a string after height 0': '<div style="height:0 \'x\';overflow:hidden">VISIBLE8 h</div>',
+            'the font shorthand on a child': '<style>.a{font-size:0}.b{font:16px Arial}</style><div class="a"><span class="b">VISIBLE2 font</span></div>',
+            'the font shorthand later in a rule': '<style>.a{font-size:0;font:16px Arial}</style><div class="a">VISIBLE2 same rule</div>',
+            'a system font': '<style>.a{font-size:0}.b{font:menu}</style><div class="a"><span class="b">VISIBLE2 menu</span></div>',
+            'all unset': '<style>.a{display:none}.b{all:unset}</style><div class="a b">VISIBLE5 all unset</div>',
+            'all initial on a child': '<style>.a{visibility:hidden}.b{all:initial}</style><div class="a"><span class="b">VISIBLE6 child all</span></div>',
+            'all revert': '<style>.a{visibility:hidden}.a{all:revert}</style><div class="a">VISIBLE4 revert</div>',
+            'all over a collapsed box': '<style>.a{height:0;overflow:hidden}.b{all:unset}</style><div class="a b">VISIBLE3 all collapse</div>',
             'a section inside noembed': '<noembed><!--[if mso]></noembed>VISIBLE<![endif]--></noembed>',
             'a paragraph quirks mode keeps open':
                 '<style>.t{display:none} .p > .t{display:block}</style><div><p class="p">a<table class="t"><tr><td>VISIBLE</td></tr></table></div>'
@@ -531,7 +546,8 @@ describe('visibleHtml', () => {
             '<style>.p{max-height:0;overflow:hidden}</style><div class="p">preheader</div>',
             '<table><tr><td><div style="display:none">hidden in a cell</div>shown</td></tr></table>',
             '<style>.h{display:none}</style><table><tr><td class="h">hidden cell</td><td>shown</td></tr></table>',
-            '<div style="font-size:0px">tiny</div><p>shown</p>'
+            '<div style="font-size:0px">tiny</div><p>shown</p>',
+            '<div style="font:0 Arial">a zero size in the shorthand</div><p>shown</p>'
         ]) {
             assert.equal(visibleHtml(html).hiddenElements, 1, html);
         }
