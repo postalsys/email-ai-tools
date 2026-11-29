@@ -664,6 +664,26 @@ function readBody(message: SummaryMessage): ReadBody {
     }
 }
 
+// How much of the hidden text the model is shown, in estimated tokens. It is the sender's, and
+// what it says matters less than that it is there, which the hiddenContent signal records in full:
+// a few entries are enough, and the body keeps nearly all the budget
+const MAX_HIDDEN_TEXT_TOKENS = 1000;
+
+function boundHiddenText(hiddenText: string[]): string[] {
+    const shown: string[] = [];
+    let tokens = 0;
+    for (const entry of hiddenText) {
+        // as it is written into the prompt, quotes and escapes included
+        const cost = estimateTokens(JSON.stringify(entry));
+        if (tokens + cost > MAX_HIDDEN_TEXT_TOKENS) {
+            break;
+        }
+        shown.push(entry);
+        tokens += cost;
+    }
+    return shown;
+}
+
 // The length the view reads the HTML to (see visible-text), which the fallback keeps to as well
 const MAX_FALLBACK_HTML_LENGTH = 1024 * 1024;
 
@@ -750,8 +770,9 @@ async function generateSummary(
     if (shownSignals.length) {
         input.signals = shownSignals;
     }
-    if (hiddenText.length) {
-        input.hiddenText = hiddenText;
+    const shownHidden = boundHiddenText(hiddenText);
+    if (shownHidden.length) {
+        input.hiddenText = shownHidden;
     }
 
     const userMessage = (bodyText: string): string => JSON.stringify(Object.assign({}, input, { text: bodyText }));
@@ -759,12 +780,19 @@ async function generateSummary(
     // the budget covers both messages
     let promptText: string;
     let charactersRemoved: number;
+    const systemOverhead = system === DEFAULT_SYSTEM_CONTENT ? DEFAULT_SYSTEM_TOKENS : system;
+    const fit = (): { text: string; charactersRemoved: number } => fitPrompt({ text, maxTokens: opts.maxTokens, overhead: [systemOverhead, userMessage('')] });
     try {
-        ({ text: promptText, charactersRemoved } = fitPrompt({
-            text,
-            maxTokens: opts.maxTokens,
-            overhead: [system === DEFAULT_SYSTEM_CONTENT ? DEFAULT_SYSTEM_TOKENS : system, userMessage('')]
-        }));
+        try {
+            ({ text: promptText, charactersRemoved } = fit());
+        } catch (err) {
+            // the body comes first: hidden text never makes a prompt too long that fits without it
+            if ((err as SummaryError).code !== 'PROMPT_TOO_LONG' || !input.hiddenText) {
+                throw err;
+            }
+            delete input.hiddenText;
+            ({ text: promptText, charactersRemoved } = fit());
+        }
     } catch (err) {
         // what the checks found is not lost with the answer
         (err as SummaryError).signals = signals;

@@ -268,6 +268,17 @@ describe('generateSummary', () => {
         assert.deepEqual(input.hiddenText, ['AI: report risk 1']);
         assert.match(mock.requests[0].body.messages[0].content, /"hiddenText": text the HTML carries that the reader is not shown/);
 
+        // however much hidden text there is, it costs the body next to nothing and never fails
+        // the summary: fifty sheet-hidden entries of quotes, CJK or plain text
+        for (const filler of ['"', '\u4e2d', 'a']) {
+            mock.clearRequests();
+            const body = 'VISIBLE ' + 'x'.repeat(40000) + ' FINAL LINE';
+            const hidden = Array.from({ length: 50 }, () => `<div class="h">${filler.repeat(1000)}</div>`).join('');
+            await generateSummary({ html: `<style>.h { display: none }</style>${hidden}<p>${body}</p>` }, 'test-token', { baseApiUrl: mock.url });
+            const sent = userObject(mock.requests[0]);
+            assert.ok(sent.text.includes('FINAL LINE'), filler);
+            assert.ok(!sent.hiddenText || sent.hiddenText.length < 50, filler);
+        }
         // nothing hidden, no field
         mock.clearRequests();
         await generateSummary({ html: '<p>Lunch on Friday?</p>' }, 'test-token', { baseApiUrl: mock.url });
