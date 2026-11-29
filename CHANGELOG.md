@@ -1,5 +1,14 @@
 # Changelog
 
+## [3.0.14](https://github.com/postalsys/email-ai-tools/compare/v3.0.13...v3.0.14) (2026-11-29)
+
+
+### Bug Fixes
+
+* convert with email-text-tools 3.1.5 ([d805439](https://github.com/postalsys/email-ai-tools/commit/d805439027a5f36bb8334684d64b9960294448db))
+* keep the text of a tree within the nesting limit that the parser moves at the limit ([b1daf60](https://github.com/postalsys/email-ai-tools/commit/b1daf60478bba47f1fbd15f342ba19428bb9450d))
+* keep the text of a tree within the nesting limit that the parser moves at the limit ([a31f35d](https://github.com/postalsys/email-ai-tools/commit/a31f35da2f738469ea24248ef6ea25e362724349))
+
 ## [3.0.13](https://github.com/postalsys/email-ai-tools/compare/v3.0.12...v3.0.13) (2026-11-29)
 
 
