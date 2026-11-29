@@ -95,6 +95,13 @@ describe('visibleHtml', () => {
         }
     });
 
+    it('converts a table whose cell spans run into the thousands', () => {
+        for (const span of ['colspan=7500', 'rowspan=9999', 'colspan=999 rowspan=999']) {
+            const text = htmlToText(visibleHtml(`<table><tr><td ${span}>in the cell</td></tr></table><p>after</p>`).html());
+            assert.ok(text.includes('in the cell') && text.includes('after'), span);
+        }
+    });
+
     it('never throws on deep tag soup, however the parser builds it', () => {
         // short random patterns repeated to 60KB, the shape every way past the nesting limit has
         // taken: the adoption agency, sections, templates. Seeded, so a failure reproduces

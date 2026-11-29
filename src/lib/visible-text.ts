@@ -1507,10 +1507,11 @@ const OBJECT_MEMBER_NAMES = new Set(Object.getOwnPropertyNames(Object.prototype)
  */
 function neutralizeForConverter(root: HtmlDocument): void {
     // a cell span the converter cannot lay out: a negative colspan left the cell out of the table,
-    // and a negative rowspan walks its layout backwards
+    // a negative rowspan walks its layout backwards, and one in the thousands overflows the stack of
+    // its recursive layout (a browser caps a colspan at 1000 and a rowspan at 65534 anyway)
     for (const cell of findAll(node => node.name === 'td' || node.name === 'th', root.children)) {
         for (const span of ['colspan', 'rowspan']) {
-            if (span in cell.attribs && !/^\s*[1-9]\d{0,3}\s*$/.test(cell.attribs[span])) {
+            if (span in cell.attribs && !/^\s*[1-9]\d{0,2}\s*$/.test(cell.attribs[span])) {
                 delete cell.attribs[span];
             }
         }
