@@ -1402,6 +1402,16 @@ class Walk {
         return vertical;
     }
 
+    // Whether a hidden element is hidden by what it carries itself, its style attribute or the
+    // hidden attribute, and not only by the message's sheets or a collapsed box: such an element
+    // is left out, as every version has done. Anything else the check finds hidden is kept and
+    // marked, so a wrong reading of the sheets never takes text from the summary
+    isRemovable(element: HtmlElement): boolean {
+        const own = this.trust.inline && element.attribs.style ? readInline(element.attribs.style, this.styleCache) : [];
+        const kind = hiding(own, element, this.trust.hiddenAttribute, this.verticalElements.has(element));
+        return kind === 'final' || kind === 'inherited';
+    }
+
     isHidden(element: HtmlElement): boolean {
         const declared = this.applied(element, false);
         const hidden = hiding(declared, element, this.trust.hiddenAttribute, this.isVertical(element, declared));
@@ -1418,12 +1428,19 @@ class Walk {
     }
 }
 
+// The marks around text the check finds hidden but leaves in (see Walk.isRemovable()), which the
+// model is told never to follow nor to present as the message (see generate-summary)
+export const HIDDEN_MARK_OPEN = '[hidden from the reader: ';
+export const HIDDEN_MARK_CLOSE = ']';
+
 // Each element is tested as the walk reaches it, so nothing under an element that was removed is
-// ever tested
-function stripHidden(node: HtmlNode | HtmlDocument, walk: Walk): void {
+// ever tested. Inside an element that is kept and marked nothing is tested again, so marks never
+// nest; scripts and invisible characters go there as everywhere
+function stripHidden(node: HtmlNode | HtmlDocument, walk: Walk, marked = false): void {
     if (!hasChildren(node)) {
         return;
     }
+    const markedChildren = new Set<HtmlNode>();
     node.children = node.children.filter(child => {
         if (isComment(child)) {
             return false;
@@ -1441,18 +1458,54 @@ function stripHidden(node: HtmlNode | HtmlDocument, walk: Walk): void {
         if (HIDDEN_TAGS.has(child.name)) {
             return false;
         }
-        if (walk.isHidden(child)) {
+        if (!marked && walk.isHidden(child)) {
             // a layout element with no text in it is not hidden content, only a spacer
             if (hasText(child)) {
                 walk.hiddenElements++;
             }
-            return false;
+            if (walk.isRemovable(child)) {
+                return false;
+            }
+            markedChildren.add(child);
         }
         return true;
     });
     for (const child of node.children) {
-        stripHidden(child, walk);
+        stripHidden(child, walk, marked || markedChildren.has(child));
+        if (markedChildren.has(child)) {
+            markHidden(child as HtmlElement);
+        }
     }
+}
+
+// Puts the marks on the first and last text the element holds, where the converter writes text
+// whatever element holds it (text directly in a table row, say, would be dropped)
+function markHidden(element: HtmlElement): void {
+    const texts = collectTexts(element);
+    if (!texts.length) {
+        return;
+    }
+    texts[0].data = HIDDEN_MARK_OPEN + texts[0].data.replace(/^\s+/, '');
+    const last = texts[texts.length - 1];
+    last.data = last.data.replace(/\s+$/, '') + HIDDEN_MARK_CLOSE;
+}
+
+// The text nodes under an element that carry text, in document order, without recursing
+function collectTexts(element: HtmlElement): Array<HtmlNode & { data: string }> {
+    const texts: Array<HtmlNode & { data: string }> = [];
+    const pending: HtmlNode[] = [];
+    pushReversed(pending, element.children);
+    while (pending.length) {
+        const node = pending.pop()!;
+        if (isText(node)) {
+            if (/\S/.test(node.data)) {
+                texts.push(node);
+            }
+        } else if (hasChildren(node)) {
+            pushReversed(pending, node.children);
+        }
+    }
+    return texts;
 }
 
 // What the reader takes as the link: its text, and the alt and title of an image standing in
