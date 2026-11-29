@@ -42,9 +42,15 @@ which dependencies this library may use.
   (`response_format`, `reasoning_effort`, `temperature`, `top_p`) is dropped,
   retried and remembered per endpoint and model; reasoning models
   (`isReasoningModel()`) get `reasoning_effort: "low"` unless told otherwise.
-- `src/lib/visible-text.ts` - drops hidden elements, scripts, styles and comments
-  from HTML and invisible characters from text, so the model reads what the
-  recipient sees. Hiding is read from `style` attributes and from the message's
+- `src/lib/visible-text.ts` - drops scripts, styles, comments and elements hidden by
+  their own `style` or `hidden` attribute, and invisible characters from text, so the
+  model reads what the recipient sees. Text hidden any other way (sheets, a collapsed
+  box) is taken out of the view into `hiddenText`, which the model gets as a field of
+  its own (since 3.1.0), so a wrong reading of a sheet costs nothing visible. Never
+  mark hidden text inside the body instead: the converter's table layout, the caption
+  move and a "]" in the text all broke such marks in review. Building
+  the view is fail open in `readBody()`: a throw falls back to the HTML converted as
+  it is, never to the text part, and sets the `unreadableHtml` signal. Hiding is read from `style` attributes and from the message's
   own style sheets, weighed as the cascade does (specificity, sheet order, the style
   attribute, then `!important`). The rule that matters most: removing text a reader
   sees is worse than keeping text they do not, so when any rule that could show an

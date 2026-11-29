@@ -23,17 +23,21 @@ export interface MessageLink {
 export interface VisibleHtml {
     /** Every link the HTML carries, hidden or not */
     links: MessageLink[];
-    /** How many styled-away elements carrying text were dropped */
+    /** How many hidden elements carrying text were taken out of the view */
     hiddenElements: number;
+    /** The text of the hidden elements taken out that no element hides itself (hidden by the
+     * sheets or a collapsed box), bounded, for the model to read as hidden text */
+    hiddenText: string[];
     /** How many invisible characters were dropped */
     invisibleCharacters: number;
     /** The visible HTML, serialised only when asked for */
     html: () => string;
 }
 
-// What the reader never sees must not reach the model either: an email can carry instructions
-// for an AI in text a mail client does not render, and the summary has to describe the message
-// as it looks to the person it was sent to. The links are collected before anything is removed,
+// What the reader never sees must not reach the model as the message: an email can carry
+// instructions for an AI in text a mail client does not render, and the summary has to describe
+// the message as it looks to the person it was sent to. Text an element hides itself is dropped;
+// text hidden any other way is handed over apart from the view, as hidden text. The links are collected before anything is removed,
 // because the checks run on them must see every link the message carries, hidden or not
 
 // Elements whose content is never rendered as text. Noembed and noframes are shown only by browsers
@@ -1312,6 +1316,7 @@ interface Reach {
  */
 class Walk {
     hiddenElements = 0;
+    readonly hiddenTexts: string[] = [];
     invisibleCharacters = 0;
     private readonly trust: StyleTrust;
     private readonly appliedCache = new Map<HtmlElement, Declarations>();
@@ -1324,7 +1329,8 @@ class Walk {
     }
 
     // Kept only for an element whose declarations were read ahead of the walk, by reach(), and
-    // dropped when the walk reaches it, since no element is reached twice
+    // dropped when the walk tests it, since no element is tested twice (what lies inside hidden
+    // text is never tested, and its entries go with the walk)
     private applied(element: HtmlElement, keep: boolean): Declarations {
         const cached = this.appliedCache.get(element);
         if (cached) {
@@ -1402,6 +1408,16 @@ class Walk {
         return vertical;
     }
 
+    // Whether a hidden element is hidden by what it carries itself, its style attribute or the
+    // hidden attribute, and not only by the message's sheets or a collapsed box: such an element
+    // is left out, as every version has done. Anything else the check finds hidden is kept and
+    // marked, so a wrong reading of the sheets never takes text from the summary
+    isRemovable(element: HtmlElement): boolean {
+        const own = this.trust.inline && element.attribs.style ? readInline(element.attribs.style, this.styleCache) : [];
+        const kind = hiding(own, element, this.trust.hiddenAttribute, this.verticalElements.has(element));
+        return kind === 'final' || kind === 'inherited';
+    }
+
     isHidden(element: HtmlElement): boolean {
         const declared = this.applied(element, false);
         const hidden = hiding(declared, element, this.trust.hiddenAttribute, this.isVertical(element, declared));
@@ -1418,9 +1434,17 @@ class Walk {
     }
 }
 
+// Text the check finds hidden but that no element hides itself (see Walk.isRemovable()) is taken
+// out of the view and handed over on its own, so the model gets it as what it is, in a field of
+// its own a sender cannot write past, and a wrong reading of a sheet costs no text. Bounded, as
+// all of it is the sender's
+const MAX_HIDDEN_TEXTS = 50;
+const MAX_HIDDEN_TEXT_LENGTH = 1000;
+
 // Each element is tested as the walk reaches it, so nothing under an element that was removed is
-// ever tested
-function stripHidden(node: HtmlNode | HtmlDocument, walk: Walk): void {
+// ever tested. Inside an element that is taken out as hidden text nothing is tested again;
+// scripts and invisible characters go there as everywhere
+function stripHidden(node: HtmlNode | HtmlDocument, walk: Walk, inHidden = false): void {
     if (!hasChildren(node)) {
         return;
     }
@@ -1441,18 +1465,48 @@ function stripHidden(node: HtmlNode | HtmlDocument, walk: Walk): void {
         if (HIDDEN_TAGS.has(child.name)) {
             return false;
         }
-        if (walk.isHidden(child)) {
-            // a layout element with no text in it is not hidden content, only a spacer
-            if (hasText(child)) {
-                walk.hiddenElements++;
-            }
+        if (inHidden || !walk.isHidden(child)) {
+            return true;
+        }
+        // a layout element with no text in it is not hidden content, only a spacer
+        if (!hasText(child)) {
             return false;
         }
-        return true;
+        walk.hiddenElements++;
+        if (!walk.isRemovable(child)) {
+            stripHidden(child, walk, true);
+            const text = collectTexts(child)
+                .map(text => text.data)
+                .join(' ')
+                .replace(/\s+/g, ' ')
+                .trim();
+            if (text && walk.hiddenTexts.length < MAX_HIDDEN_TEXTS) {
+                walk.hiddenTexts.push(truncate(text, MAX_HIDDEN_TEXT_LENGTH));
+            }
+        }
+        return false;
     });
     for (const child of node.children) {
-        stripHidden(child, walk);
+        stripHidden(child, walk, inHidden);
     }
+}
+
+// The text nodes under an element that carry text, in document order, without recursing
+function collectTexts(element: HtmlElement): Array<HtmlNode & { data: string }> {
+    const texts: Array<HtmlNode & { data: string }> = [];
+    const pending: HtmlNode[] = [];
+    pushReversed(pending, element.children);
+    while (pending.length) {
+        const node = pending.pop()!;
+        if (isText(node)) {
+            if (/\S/.test(node.data)) {
+                texts.push(node);
+            }
+        } else if (hasChildren(node)) {
+            pushReversed(pending, node.children);
+        }
+    }
+    return texts;
 }
 
 // What the reader takes as the link: its text, and the alt and title of an image standing in
@@ -1571,6 +1625,7 @@ function visibleHtml(html: string): VisibleHtml {
     return {
         links,
         hiddenElements: walk.hiddenElements,
+        hiddenText: walk.hiddenTexts,
         invisibleCharacters: walk.invisibleCharacters,
         html: () => serialize<Htmlparser2TreeAdapterMap>(body, { treeAdapter: adapter, scriptingEnabled: false })
     };
