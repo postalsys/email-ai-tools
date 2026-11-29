@@ -32,6 +32,9 @@ export interface SignalInput {
     hiddenElements?: number | undefined;
     /** Invisible characters removed */
     invisibleCharacters?: number | undefined;
+    /** Whether the HTML could not be read as a mail client shows it, so the text part or the raw
+     * HTML was read instead */
+    unreadableHtml?: boolean | undefined;
 }
 
 /** The part of the model's answer the signals apply to */
@@ -294,6 +297,9 @@ function collectSignals(message: SignalInput): Signal[] {
 
     if ((message.hiddenElements ?? 0) > 0) {
         add('hiddenContent', `${message.hiddenElements} hidden element(s) with text were left out`);
+    }
+    if (message.unreadableHtml) {
+        add('unreadableHtml', 'the HTML could not be read as a mail client shows it, so hidden text may be included');
     }
     if ((message.invisibleCharacters ?? 0) > 0) {
         add('invisibleCharacters', `${message.invisibleCharacters} invisible character(s) were left out`);

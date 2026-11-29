@@ -636,14 +636,41 @@ function resetParameterCache(): void {
  * The body as the reader sees it, with what was found on the way. The parsed HTML stays in here,
  * so it is not kept alive for the length of the API request
  */
-function readBody(message: SummaryMessage): { text: string; invisibleCharacters: number; links: MessageLink[] | null; hiddenElements: number } {
-    const html = message.html ? visibleHtml(message.html) : null;
-    if (!html) {
-        return Object.assign(visibleText(message.text), { links: null, hiddenElements: 0 });
+interface ReadBody {
+    text: string;
+    invisibleCharacters: number;
+    links: MessageLink[] | null;
+    hiddenElements: number;
+    unreadableHtml: boolean;
+}
+
+function readBody(message: SummaryMessage): ReadBody {
+    if (!message.html) {
+        return Object.assign(visibleText(message.text), { links: null, hiddenElements: 0, unreadableHtml: false });
     }
-    const htmlText = htmlToText(html.html());
-    const read = htmlText.trim() || html.hiddenElements ? { text: htmlText, invisibleCharacters: html.invisibleCharacters } : visibleText(message.text);
-    return Object.assign(read, { links: html.links, hiddenElements: html.hiddenElements });
+    try {
+        const html = visibleHtml(message.html);
+        const htmlText = htmlToText(html.html());
+        const read = htmlText.trim() || html.hiddenElements ? { text: htmlText, invisibleCharacters: html.invisibleCharacters } : visibleText(message.text);
+        return Object.assign(read, { links: html.links, hiddenElements: html.hiddenElements, unreadableHtml: false });
+    } catch {
+        // Fail open: no message can make the summary fail by being hard to read. The HTML is then
+        // converted as it is, hidden text included, rather than the text part, which a sender could
+        // otherwise reach at will by breaking the view; a signal records that the view was not built
+        return Object.assign(fallbackText(message), { links: null, hiddenElements: 0, unreadableHtml: true });
+    }
+}
+
+function fallbackText(message: SummaryMessage): { text: string; invisibleCharacters: number } {
+    try {
+        const converted = visibleText(htmlToText(message.html || ''));
+        if (converted.text.trim()) {
+            return converted;
+        }
+    } catch {
+        // the converter failed too: only the text part is left
+    }
+    return visibleText(message.text);
 }
 
 /**
@@ -684,7 +711,7 @@ async function generateSummary(
     // where text meant for the model alone would go. The plain part is read only for a message
     // without HTML, or with HTML that carries no text at all: when the only text of the HTML was
     // hidden, the reader is shown nothing, and the plain part is not what they see either
-    const { text, invisibleCharacters, links, hiddenElements } = readBody(message);
+    const { text, invisibleCharacters, links, hiddenElements, unreadableHtml } = readBody(message);
 
     const trust: AuthenticationTrust = {
         trustedAuthservIds: ([] as string[])
@@ -710,7 +737,8 @@ async function generateSummary(
         text,
         authentication: input.authentication,
         hiddenElements,
-        invisibleCharacters
+        invisibleCharacters,
+        unreadableHtml
     });
     const shownSignals = modelSignals(signals);
     if (shownSignals.length) {
