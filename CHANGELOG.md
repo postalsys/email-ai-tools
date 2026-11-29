@@ -1,5 +1,13 @@
 # Changelog
 
+## [3.0.11](https://github.com/postalsys/email-ai-tools/compare/v3.0.10...v3.0.11) (2026-11-29)
+
+
+### Bug Fixes
+
+* hold the nesting limit however the parser moves nodes ([298f858](https://github.com/postalsys/email-ai-tools/commit/298f858553eb5221db24f0212ddd126c93553bf4))
+* hold the nesting limit however the parser moves nodes, and measure depth on the walk ([ddf9b25](https://github.com/postalsys/email-ai-tools/commit/ddf9b25aae35d1ce9d71bae9e9b8a8f49094c6c6))
+
 ## [3.0.10](https://github.com/postalsys/email-ai-tools/compare/v3.0.9...v3.0.10) (2026-11-28)
 
 
