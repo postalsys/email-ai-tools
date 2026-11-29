@@ -45,8 +45,10 @@ which dependencies this library may use.
 - `src/lib/visible-text.ts` - drops scripts, styles, comments and elements hidden by
   their own `style` or `hidden` attribute, and invisible characters from text, so the
   model reads what the recipient sees. Text hidden any other way (sheets, a collapsed
-  box) is kept between `[hidden from the reader: ` and `]` (since 3.1.0), so a wrong
-  reading of a sheet costs nothing visible; do not go back to removing it. Building
+  box) is taken out of the view into `hiddenText`, which the model gets as a field of
+  its own (since 3.1.0), so a wrong reading of a sheet costs nothing visible. Never
+  mark hidden text inside the body instead: the converter's table layout, the caption
+  move and a "]" in the text all broke such marks in review. Building
   the view is fail open in `readBody()`: a throw falls back to the HTML converted as
   it is, never to the text part, and sets the `unreadableHtml` signal. Hiding is read from `style` attributes and from the message's
   own style sheets, weighed as the cascade does (specificity, sheet order, the style

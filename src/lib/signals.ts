@@ -296,7 +296,7 @@ function collectSignals(message: SignalInput): Signal[] {
     }
 
     if ((message.hiddenElements ?? 0) > 0) {
-        add('hiddenContent', `${message.hiddenElements} element(s) with text hidden from the reader, left out or marked as hidden`);
+        add('hiddenContent', `${message.hiddenElements} hidden element(s) with text were left out of the body`);
     }
     if (message.unreadableHtml) {
         add('unreadableHtml', 'the HTML could not be read as a mail client shows it, so hidden text may be included');
