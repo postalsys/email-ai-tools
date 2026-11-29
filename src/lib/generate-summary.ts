@@ -673,8 +673,8 @@ function boundHiddenText(hiddenText: string[]): string[] {
     const shown: string[] = [];
     let tokens = 0;
     for (const entry of hiddenText) {
-        // estimateTokens() already weighs the quotes and backslashes the JSON escaping doubles
-        const cost = estimateTokens(entry);
+        // as it is written into the prompt: a control character becomes a six-character escape
+        const cost = estimateTokens(JSON.stringify(entry));
         if (tokens + cost > MAX_HIDDEN_TEXT_TOKENS) {
             break;
         }
@@ -776,21 +776,22 @@ async function generateSummary(
     let promptText: string;
     let charactersRemoved: number;
     const systemOverhead = system === DEFAULT_SYSTEM_CONTENT ? DEFAULT_SYSTEM_TOKENS : system;
+    // the body comes first: the hidden text is added only where it costs the body nothing, so it
+    // never cuts the body nor makes a prompt too long
+    const shownHidden = boundHiddenText(hiddenText);
     const fit = (): { text: string; charactersRemoved: number } => fitPrompt({ text, maxTokens: opts.maxTokens, overhead: [systemOverhead, userMessage('')] });
     try {
         ({ text: promptText, charactersRemoved } = fit());
-        // the body comes first: the hidden text is added only where it costs the body nothing, so
-        // it never cuts the body nor makes a prompt too long
-        const shownHidden = boundHiddenText(hiddenText);
         if (shownHidden.length) {
             input.hiddenText = shownHidden;
-            let withHidden: { text: string; charactersRemoved: number } | null = null;
+            let keep = false;
             try {
-                withHidden = fit();
+                // a fit with more overhead never removes less, so the same means it cost nothing
+                keep = fit().charactersRemoved === charactersRemoved;
             } catch {
                 // too long with it: the body as fitted without it stands
             }
-            if (!withHidden || withHidden.charactersRemoved > charactersRemoved) {
+            if (!keep) {
                 delete input.hiddenText;
             }
         }

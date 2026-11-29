@@ -291,6 +291,13 @@ describe('generateSummary', () => {
             assert.equal(userObject(mock.requests[0]).text.length, alone, `maxTokens ${maxTokens}`);
         }
 
+        // control characters, which the prompt writes as six-character escapes, count as such
+        mock.clearRequests();
+        await generateSummary({ html: `<style>.h { display: none }</style><div class="h">${'&#1;'.repeat(1000)}</div><p>shown</p>` }, 'test-token', {
+            baseApiUrl: mock.url
+        });
+        assert.equal('hiddenText' in userObject(mock.requests[0]), false);
+
         // nothing hidden, no field
         mock.clearRequests();
         await generateSummary({ html: '<p>Lunch on Friday?</p>' }, 'test-token', { baseApiUrl: mock.url });
