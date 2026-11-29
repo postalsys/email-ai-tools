@@ -279,6 +279,18 @@ describe('generateSummary', () => {
             assert.ok(sent.text.includes('FINAL LINE'), filler);
             assert.ok(!sent.hiddenText || sent.hiddenText.length < 50, filler);
         }
+        // where the budget is tight, the body is never cut to make room for hidden text
+        for (const maxTokens of [2400, 2500, 4000]) {
+            mock.clearRequests();
+            const body = 'VISIBLE ' + 'word '.repeat(760) + 'FINAL LINE';
+            const hidden = Array.from({ length: 50 }, () => `<div class="h">${'a'.repeat(200)}</div>`).join('');
+            await generateSummary({ html: `<p>${body}</p>` }, 'test-token', { baseApiUrl: mock.url, maxTokens });
+            const alone = userObject(mock.requests[0]).text.length;
+            mock.clearRequests();
+            await generateSummary({ html: `<style>.h { display: none }</style>${hidden}<p>${body}</p>` }, 'test-token', { baseApiUrl: mock.url, maxTokens });
+            assert.equal(userObject(mock.requests[0]).text.length, alone, `maxTokens ${maxTokens}`);
+        }
+
         // nothing hidden, no field
         mock.clearRequests();
         await generateSummary({ html: '<p>Lunch on Friday?</p>' }, 'test-token', { baseApiUrl: mock.url });
