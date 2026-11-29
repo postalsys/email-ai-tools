@@ -1,5 +1,13 @@
 # Changelog
 
+## [3.0.12](https://github.com/postalsys/email-ai-tools/compare/v3.0.11...v3.0.12) (2026-11-29)
+
+
+### Bug Fixes
+
+* summarize a table whose cell spans run into the thousands ([f8a484d](https://github.com/postalsys/email-ai-tools/commit/f8a484dfb039cd377083d6e3a53a5b917f3c05c2))
+* summarize a table whose cell spans run into the thousands ([ee23a88](https://github.com/postalsys/email-ai-tools/commit/ee23a883a1ea74848bdd0da33ec51ed96e02d7b4))
+
 ## [3.0.11](https://github.com/postalsys/email-ai-tools/compare/v3.0.10...v3.0.11) (2026-11-29)
 
 
