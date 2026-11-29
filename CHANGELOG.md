@@ -1,5 +1,20 @@
 # Changelog
 
+## [3.1.0](https://github.com/postalsys/email-ai-tools/compare/v3.0.14...v3.1.0) (2026-11-29)
+
+
+### Features
+
+* hand hidden text to the model apart from the body, and fail open ([6cd4602](https://github.com/postalsys/email-ai-tools/commit/6cd4602283d55f788a499c874c14f440d8135524))
+* keep text the style sheets hide between marks instead of removing it ([09244bf](https://github.com/postalsys/email-ai-tools/commit/09244bfbc6a19321427b2a4fc458f49d2ecd296e))
+
+
+### Bug Fixes
+
+* bound the hidden text the model is shown, and never let it crowd out the body ([43e158d](https://github.com/postalsys/email-ai-tools/commit/43e158dfc94457f3cd5330c3b11bfe1e1db0cca7))
+* hand hidden text to the model in a field of its own instead of marking it in the body ([f4a8248](https://github.com/postalsys/email-ai-tools/commit/f4a8248fe5589b1b496d7c8f3a638ae24f52c34e))
+* summarize a message whose HTML the reader's view cannot be built from ([03caa51](https://github.com/postalsys/email-ai-tools/commit/03caa51c3755f686e69c9d597e64f47db4fd87c6))
+
 ## [3.0.14](https://github.com/postalsys/email-ai-tools/compare/v3.0.13...v3.0.14) (2026-11-29)
 
 
