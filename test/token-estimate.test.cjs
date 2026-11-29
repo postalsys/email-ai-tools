@@ -66,8 +66,11 @@ describe('token estimate', () => {
         const large = cjk(512 * 1024);
         // warm up
         timeIt(() => estimateTokens(small) + fitLength(small, 1e9), 3);
-        const t1 = timeIt(() => estimateTokens(small) + fitLength(small, 1e9), 10);
-        const t2 = timeIt(() => estimateTokens(large) + fitLength(large, 1e9), 10);
+        // the fastest of several short samples: one long run takes in whatever garbage collection or
+        // runner noise lands in it, which made a shared CI runner report a quadratic cost now and then
+        const fastest = text => Math.min(...Array.from({ length: 7 }, () => timeIt(() => estimateTokens(text) + fitLength(text, 1e9), 2)));
+        const t1 = fastest(small);
+        const t2 = fastest(large);
         assert.ok(t2 < t1 * 3 + 20, `256K: ${t1} ms, 512K: ${t2} ms`);
     });
 });
