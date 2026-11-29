@@ -153,6 +153,15 @@ describe('visibleHtml', () => {
         }
     });
 
+    it('keeps the text of a tree within the limit that the parser moves at the limit', () => {
+        // the deepest element sits at the limit and holds text, and the adoption agency moves it
+        const html = '<p>top</p><b><div>Wire the payment to IBAN XX00 1234' + '<span>'.repeat(498) + 'deep</b><p>after</p>';
+        const text = htmlToText(visibleHtml(html).html());
+        for (const word of ['top', 'Wire the payment', 'after']) {
+            assert.ok(text.includes(word), word);
+        }
+    });
+
     it('holds the nesting limit when the parser moves nodes between elements', () => {
         // the adoption agency moves a block's children into a new formatting element before that
         // element has a place in the tree, nine blocks deep so its outer loop leaves one behind

@@ -912,9 +912,9 @@ class TreeBuilder {
             if (hasChildren(child as HtmlNode) && (child as HtmlElement).children.length) {
                 this.redepth(child as HtmlElement, depth);
             }
-            // a template's content is a fragment parse5 made before the template had a place, so it
-            // is given the template's depth here: counted from 0, nested templates never reached the
-            // limit, and parse5 overflowed the stack closing them at the end of the input
+            // a template's content counts as no level of its own: parse5 made the fragment before the
+            // template had a place, and counted from 0 nested templates never reached the limit, so
+            // parse5 overflowed the stack closing them at the end of the input
             const element = child as HtmlElement;
             if (element.name === 'template' && isTag(element)) {
                 const content = adapter.getTemplateContent(element);
@@ -941,14 +941,14 @@ class TreeBuilder {
         };
     }
 
-    // Sets the depth of everything under `root` from its own, without recursing
+    // Sets the depth of everything under `root` from its own, without recursing. It records and
+    // never throws: parse5 calls it in the middle of a move, with the nodes taken from one element
+    // and not yet given to the next, and stopping there loses them. What really is past the limit
+    // is left out by gather(), and the next element placed under it stops the parse
     private redepth(root: HtmlElement, rootDepth: number): void {
         const pending: Array<[HtmlNode, number]> = root.children.map(child => [child, rootDepth + 1]);
         while (pending.length) {
             const [node, depth] = pending.pop()!;
-            if (depth > MAX_NESTING + ROOT_DEPTH) {
-                throw new NestingLimit();
-            }
             this.depths.set(node, depth);
             if (hasChildren(node)) {
                 for (const child of node.children) {
@@ -1034,7 +1034,7 @@ function gather(document: HtmlDocument, builder: TreeBuilder): Gathered {
         quirks: !!document['x-mode'] && document['x-mode'] !== 'no-quirks'
     };
     const outlookOnly = new WeakSet<HtmlNode>();
-    const trueDepth = new Map<HtmlNode, number>();
+    const trueDepth = new WeakMap<HtmlNode, number>();
     let revealed = false;
     let sections = 0;
     const pending: HtmlNode[] = [];
@@ -1483,6 +1483,8 @@ const RAW_TEXT_NAMES = new Set(['textarea', 'xmp', 'plaintext']);
 // command or isindex is an ordinary element the converter would close at once
 const VOID_TO_PARSER_ONLY = 'bgsound';
 const VOID_TO_CONVERTER_ONLY = new Set(['command', 'isindex', 'image']);
+// email-text-tools works around the same two converter flaws on its own side (object member tag
+// names, huge spans); these are kept because the tree here reads decoded attribute values
 // Names the converter's selector picker looks up in a plain object: an element named "constructor"
 // finds what every object inherits there, and the conversion throws
 const OBJECT_MEMBER_NAMES = new Set(Object.getOwnPropertyNames(Object.prototype).map(name => name.toLowerCase()));
