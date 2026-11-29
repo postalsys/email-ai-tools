@@ -906,6 +906,12 @@ class TreeBuilder {
                 throw new NestingLimit();
             }
             this.depths.set(child, depth);
+            // an element placed with children already in it: parse5's adoption agency moves a block's
+            // children into a new formatting element before that element has a place, which counted
+            // them from 0, so their depth is set again from here
+            if (hasChildren(child as HtmlNode) && (child as HtmlElement).children.length) {
+                this.redepth(child as HtmlElement, depth);
+            }
             // a template's content is a fragment parse5 made before the template had a place, so it
             // is given the template's depth here: counted from 0, nested templates never reached the
             // limit, and parse5 overflowed the stack closing them at the end of the input
@@ -933,6 +939,23 @@ class TreeBuilder {
                 adapter.insertBefore(parent, child, reference);
             }
         };
+    }
+
+    // Sets the depth of everything under `root` from its own, without recursing
+    private redepth(root: HtmlElement, rootDepth: number): void {
+        const pending: Array<[HtmlNode, number]> = root.children.map(child => [child, rootDepth + 1]);
+        while (pending.length) {
+            const [node, depth] = pending.pop()!;
+            if (depth > MAX_NESTING + ROOT_DEPTH) {
+                throw new NestingLimit();
+            }
+            this.depths.set(node, depth);
+            if (hasChildren(node)) {
+                for (const child of node.children) {
+                    pending.push([child, depth + 1]);
+                }
+            }
+        }
     }
 
     document(html: string): HtmlDocument {
@@ -1011,6 +1034,7 @@ function gather(document: HtmlDocument, builder: TreeBuilder): Gathered {
         quirks: !!document['x-mode'] && document['x-mode'] !== 'no-quirks'
     };
     const outlookOnly = new WeakSet<HtmlNode>();
+    const trueDepth = new Map<HtmlNode, number>();
     let revealed = false;
     let sections = 0;
     const pending: HtmlNode[] = [];
@@ -1043,7 +1067,17 @@ function gather(document: HtmlDocument, builder: TreeBuilder): Gathered {
             continue;
         }
         found.elements++;
-        found.maxDepth = Math.max(found.maxDepth, builder.depths.get(node) ?? 0);
+        // the depth the node really has, whatever the parser recorded: a node past the limit is left
+        // out the way the parser leaves out what it never reached, so no walk after this one recurses
+        // deeper than the limit however the tree came to be built
+        const depth = (node.parent ? (trueDepth.get(node.parent) ?? 0) : 0) + 1;
+        if (depth > MAX_NESTING + ROOT_DEPTH) {
+            removeElement(node);
+            builder.stopped = true;
+            continue;
+        }
+        trueDepth.set(node, depth);
+        found.maxDepth = Math.max(found.maxDepth, depth);
         const attribs = node.attribs;
         if (Object.values(attribs).some(value => NON_ASCII_SPACE.test(value))) {
             // a browser splits a class list (and a ~= match) at ASCII whitespace only, the matcher
