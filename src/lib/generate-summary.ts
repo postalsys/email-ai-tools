@@ -673,7 +673,7 @@ function boundHiddenText(hiddenText: string[]): string[] {
     const shown: string[] = [];
     let tokens = 0;
     for (const entry of hiddenText) {
-        // as it is written into the prompt, quotes and escapes included
+        // as it is written into the prompt: a control character becomes a six-character escape
         const cost = estimateTokens(JSON.stringify(entry));
         if (tokens + cost > MAX_HIDDEN_TEXT_TOKENS) {
             break;
@@ -770,28 +770,30 @@ async function generateSummary(
     if (shownSignals.length) {
         input.signals = shownSignals;
     }
-    const shownHidden = boundHiddenText(hiddenText);
-    if (shownHidden.length) {
-        input.hiddenText = shownHidden;
-    }
-
     const userMessage = (bodyText: string): string => JSON.stringify(Object.assign({}, input, { text: bodyText }));
 
     // the budget covers both messages
     let promptText: string;
     let charactersRemoved: number;
     const systemOverhead = system === DEFAULT_SYSTEM_CONTENT ? DEFAULT_SYSTEM_TOKENS : system;
+    // the body comes first: the hidden text is added only where it costs the body nothing, so it
+    // never cuts the body nor makes a prompt too long
+    const shownHidden = boundHiddenText(hiddenText);
     const fit = (): { text: string; charactersRemoved: number } => fitPrompt({ text, maxTokens: opts.maxTokens, overhead: [systemOverhead, userMessage('')] });
     try {
-        try {
-            ({ text: promptText, charactersRemoved } = fit());
-        } catch (err) {
-            // the body comes first: hidden text never makes a prompt too long that fits without it
-            if ((err as SummaryError).code !== 'PROMPT_TOO_LONG' || !input.hiddenText) {
-                throw err;
+        ({ text: promptText, charactersRemoved } = fit());
+        if (shownHidden.length) {
+            input.hiddenText = shownHidden;
+            let keep = false;
+            try {
+                // a fit with more overhead never removes less, so the same means it cost nothing
+                keep = fit().charactersRemoved === charactersRemoved;
+            } catch {
+                // too long with it: the body as fitted without it stands
             }
-            delete input.hiddenText;
-            ({ text: promptText, charactersRemoved } = fit());
+            if (!keep) {
+                delete input.hiddenText;
+            }
         }
     } catch (err) {
         // what the checks found is not lost with the answer
