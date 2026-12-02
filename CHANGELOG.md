@@ -1,5 +1,15 @@
 # Changelog
 
+## [3.1.1](https://github.com/postalsys/email-ai-tools/compare/v3.1.0...v3.1.1) (2026-12-02)
+
+
+### Bug Fixes
+
+* add hidden text to the prompt only where it costs the body nothing ([d3bea3d](https://github.com/postalsys/email-ai-tools/commit/d3bea3dfc12b839436c38cb9989107d6c372999d))
+* add hidden text to the prompt only where it costs the body nothing ([6a6adc2](https://github.com/postalsys/email-ai-tools/commit/6a6adc27bb4654f4a561bb6cf2ed0d49b2b50488))
+* cost hidden text as the prompt writes it ([e8a7d24](https://github.com/postalsys/email-ai-tools/commit/e8a7d240e142e6ae2bcc7503c6389d5ffe452075))
+* update dependencies ([f55d445](https://github.com/postalsys/email-ai-tools/commit/f55d44501bab7770bbbfdae740adeea6bf527276))
+
 ## [3.1.0](https://github.com/postalsys/email-ai-tools/compare/v3.0.14...v3.1.0) (2026-11-29)
 
 
