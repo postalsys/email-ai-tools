@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.1.6](https://github.com/postalsys/email-ai-tools/compare/v3.1.5...v3.1.6) (2026-12-22)
+
+
+### Bug Fixes
+
+* bundle parse5 8, which no longer throws on unpaired low surrogates ([54f5120](https://github.com/postalsys/email-ai-tools/commit/54f51202319ca71c883765d67b6e087e88ee794b))
+
 ## [3.1.5](https://github.com/postalsys/email-ai-tools/compare/v3.1.4...v3.1.5) (2026-12-21)
 
 
