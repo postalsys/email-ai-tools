@@ -1,14 +1,15 @@
-// Bundles parse5 and its htmlparser2 tree adapter into one CommonJS file, dist/vendor/html-parser.cjs.
+// Bundles the HTML parser and what works on its tree into one CommonJS file,
+// dist/vendor/html-parser.cjs: parse5 with its htmlparser2 tree adapter, domhandler, domutils,
+// css-select and css-what.
 //
-// parse5 8 is ES module only, and 7.x, its last line with a CommonJS build, gets no fixes: every 7.x
-// throws on two low surrogates in a row (CVE-2026-133245). The CommonJS build has to stay loadable
-// without require(esm), because EmailEngine bundles it into a binary with @yao-pkg/pkg, which cannot
-// load ES modules, so the build turns the parser into real CommonJS here.
+// Their current releases are ES modules only, and the last lines with a CommonJS build get no fixes:
+// every parse5 7.x throws on two low surrogates in a row (CVE-2026-133245), and domutils 3 and
+// css-what 6 have denial of service problems with nested input. The CommonJS build has to stay
+// loadable without require(esm), because EmailEngine bundles it into a binary with @yao-pkg/pkg,
+// which cannot load ES modules, so the build turns them into real CommonJS here.
 //
-// Both are devDependencies for that reason: nothing at runtime resolves the packages themselves. The
-// adapter stays on 7.x, whose types and nodes are domhandler 5's, and runs on parse5 8 through an
-// override in package.json. domhandler is left out of the bundle, so the tree is made of the same
-// node classes domutils and css-select check for.
+// They are devDependencies for that reason: nothing at runtime resolves the packages themselves. All
+// of them go into the one bundle, because they have to share a single domhandler.
 //
 // The licenses of the bundled packages are written to dist/vendor/html-parser.LICENSES.txt and the
 // package list to dist/vendor/html-parser.packages.json, so a consumer's license listing can name them.
@@ -21,9 +22,14 @@ const SEPARATOR = '\n\n' + '-'.repeat(72) + '\n\n';
 
 const NAME = 'html-parser';
 const ENTRY = `
-const { parse, parseFragment, serialize } = require('parse5');
-const { adapter } = require('parse5-htmlparser2-tree-adapter');
-module.exports = { parse, parseFragment, serialize, adapter };
+module.exports = {
+    parse5: require('parse5'),
+    treeAdapter: require('parse5-htmlparser2-tree-adapter'),
+    cssSelect: require('css-select'),
+    cssWhat: require('css-what'),
+    domhandler: require('domhandler'),
+    domutils: require('domutils')
+};
 `;
 
 // The package directory a bundled input belongs to, scoped names included
@@ -90,7 +96,6 @@ export async function bundleVendor(root) {
         format: 'cjs',
         target: 'node22',
         outfile: path.join(outDir, `${NAME}.cjs`),
-        external: ['domhandler'],
         // Whitespace and syntax only, names stay readable in stack traces. Licenses are written
         // beside the bundle instead
         minifyWhitespace: true,

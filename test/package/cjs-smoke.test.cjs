@@ -81,14 +81,14 @@ describe('CommonJS build', () => {
     });
 });
 
-// parse5 is an ES module only package, so it ships as the CommonJS bundle scripts/bundle-vendor.js
-// builds, and the packages themselves must never be runtime dependencies
+// The parser packages are ES modules only, so they ship as the CommonJS bundle
+// scripts/bundle-vendor.js builds, and must never be runtime dependencies
 describe('Bundled HTML parser', () => {
     const vendor = path.join(root, 'dist', 'vendor');
     const manifest = require('../../package.json');
 
     it('stays out of the runtime dependencies', () => {
-        for (const name of ['parse5', 'parse5-htmlparser2-tree-adapter']) {
+        for (const name of ['parse5', 'parse5-htmlparser2-tree-adapter', 'domhandler', 'domutils', 'css-select', 'css-what']) {
             assert.equal(manifest.dependencies[name], undefined);
             assert.ok(manifest.devDependencies[name]);
         }
@@ -101,9 +101,10 @@ describe('Bundled HTML parser', () => {
         assert.deepEqual(parsers, [{ name: 'parse5', version: manifest.devDependencies.parse5, license: 'MIT' }]);
     });
 
-    it('builds the tree from the domhandler that domutils and css-select use', () => {
-        const { parse, adapter } = require(path.join(vendor, 'html-parser.cjs'));
-        assert.ok(parse('<p>x</p>', { treeAdapter: adapter }) instanceof require('domhandler').Document);
-        assert.ok(!require(path.join(vendor, 'html-parser.packages.json')).some(entry => entry.name === 'domhandler'));
+    it('carries one copy of every package, so the tree and what works on it share a domhandler', () => {
+        const names = require(path.join(vendor, 'html-parser.packages.json')).map(entry => entry.name);
+        for (const name of ['domhandler', 'domutils', 'css-select', 'css-what']) {
+            assert.equal(names.filter(entry => entry === name).length, 1, name);
+        }
     });
 });

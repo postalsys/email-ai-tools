@@ -106,7 +106,7 @@ which dependencies this library may use.
 - **Email/text helpers**: `@postalsys/email-text-tools` (HTML to text),
   `libmime` (decoding encoded words in header values), `parse5` with its htmlparser2
   tree adapter (bundled, see Platform constraints), `domutils` and `css-select` (hidden element removal and link
-  extraction; parse5 also writes the result out, escaping by namespace, pinned to their last CommonJS majors) and `tldts`
+  extraction; parse5 also writes the result out, escaping by namespace) and `tldts`
   (registrable domains).
 
 ## Development Commands
@@ -200,19 +200,19 @@ Prettier options live in `.prettierrc.cjs`. CI (`.github/workflows/test.yaml`) r
   never loads, so the guard sees the whole graph.
 - **Pins:** never add or upgrade to an ESM-only dependency. Hold the last
   CommonJS major in `.ncurc.cjs` (`reject` or `target`) with a one-line comment
-  explaining why; `npm run update` honors it. `nanoid`, `htmlparser2` (10.x),
-  `domutils` (3.x), `dom-serializer` (2.x), `css-select` (5.x), `css-what` (6.x),
-  `domhandler` (5.x) and `parse5-htmlparser2-tree-adapter` (7.x) are
+  explaining why; `npm run update` honors it. `nanoid` and `htmlparser2` (10.x, tests only) are
   rejected; `undici` is held to the 7.x line by `target` (8.x requires
   Node >= 22.19). When `npm run update` proposes an upgrade, confirm
   `npm run test:cjs` still passes before accepting it.
-- **parse5 ships as a bundle, not as a dependency.** parse5 8 is ES module only and 7.x gets no
-  fixes (CVE-2026-133245), so `scripts/bundle-vendor.js` (run by the build) turns parse5 8 and the
-  tree adapter into real CommonJS, `dist/vendor/html-parser.cjs`, which both builds load through
-  `src/lib/html-parser.cts`. Both packages are devDependencies: bumping parse5 means a rebuild and
-  a release. `npm audit` cannot see bundled packages, so `npm run check:vendor` (run by
-  `npm run update` and in CI) asks the registry for advisories on them. `domhandler` stays outside
-  the bundle, because domutils and css-select work on the same nodes.
+- **The HTML parser ships as a bundle, not as dependencies.** parse5 8, its tree adapter, domhandler,
+  domutils, css-select and css-what are ES modules only, and their last CommonJS lines get no fixes
+  (CVE-2026-133245 in parse5, the domutils and css-what denial of service advisories), so
+  `scripts/bundle-vendor.js` (run by the build) turns them into one real CommonJS file,
+  `dist/vendor/html-parser.cjs`, which both builds load through `src/lib/html-parser.cts`. They are
+  devDependencies: bumping one means a rebuild and a release. `npm audit` cannot see bundled
+  packages, so `npm run check:vendor` (run by `npm run update` and in CI) asks the registry for
+  advisories on them. Import them only through `html-parser.cjs`: a second domhandler would split
+  the tree from what works on it.
 - **jsdom is not in this tree.** `@postalsys/email-text-tools` ships it as a
   CommonJS bundle (`dist/vendor/jsdom.cjs`, from 2.6.3), so its ES module only
   dependencies never reach this package and no override is needed for them.

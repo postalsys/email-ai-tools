@@ -1,11 +1,27 @@
-// parse5 comes from the CommonJS bundle in dist/vendor, see html-parser.cts
-import { parse, parseFragment, serialize, adapter } from './html-parser.cjs';
+// parse5, css-select, css-what, domutils and domhandler come from the CommonJS bundle in dist/vendor,
+// see html-parser.cts
+import {
+    parse,
+    parseFragment,
+    serialize,
+    adapter,
+    compile,
+    parseSelector,
+    isTag,
+    isText,
+    isComment,
+    hasChildren,
+    textContent,
+    findAll,
+    findOne,
+    removeElement,
+    prepend,
+    appendChild,
+    prependChild
+} from './html-parser.cjs';
 import type { Htmlparser2TreeAdapterMap } from 'parse5-htmlparser2-tree-adapter';
 import type { ChildNode, Document, Element } from 'domhandler';
-import { compile } from 'css-select';
-import { parse as parseSelector } from 'css-what';
 import type { AttributeSelector, Selector } from 'css-what';
-import { isTag, isText, isComment, hasChildren, textContent, findAll, findOne, removeElement, prepend, appendChild, prependChild } from 'domutils';
 import { truncate } from './token-estimate.js';
 
 // The node types of the parsed document

@@ -732,7 +732,7 @@ describe('visibleHtml', () => {
     // than the tree it was written from, and the converter then left text out. Every case the
     // reviews built has to come back with the same elements in the same places
     it('writes out a body the converter parses into the same tree', () => {
-        const { parse } = require('../dist/vendor/html-parser.cjs');
+        const { parse } = require('../dist/vendor/html-parser.cjs').parse5;
         // what a spec parser builds from the output, in quirks mode and in standards mode: the
         // message's own doctype decided which one its tree was built in
         const bodyOf = document => document.childNodes.find(node => node.nodeName === 'html').childNodes.find(node => node.nodeName === 'body').childNodes;
@@ -767,7 +767,7 @@ describe('visibleHtml', () => {
     // of a tree that matches (a negative colspan did). Every run of text the written-out body
     // holds has to reach the converter's output
     it('keeps every run of text the written-out body holds in the converted text', () => {
-        const { parse } = require('../dist/vendor/html-parser.cjs');
+        const { parse } = require('../dist/vendor/html-parser.cjs').parse5;
         const normalize = text => text.replace(/\s+/g, ' ').trim().toLowerCase();
         for (const html of reviewCases) {
             const written = visibleHtml(html).html();
