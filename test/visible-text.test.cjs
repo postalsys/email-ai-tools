@@ -13,6 +13,16 @@ function timeIt(fn) {
 }
 
 describe('visibleHtml', () => {
+    // parse5 before 8.1.1 threw a RangeError on two low surrogates in a row (CVE-2026-133245)
+    it('reads a body with unpaired low surrogates', () => {
+        for (const broken of ['\udc00\udc00', '\udfff\udfff\udfff', '\ud83d\udc00\udc00']) {
+            const html = visibleHtml(`<p>before ${broken} after</p><p style="display:none">lure</p>`).html();
+            assert.match(html, /before/);
+            assert.match(html, /after/);
+            assert.doesNotMatch(html, /lure/);
+        }
+    });
+
     it('hands text the style sheets hide over apart, and leaves out what an element hides itself', () => {
         const html =
             '<style>.h { display: none } .c { max-height: 0; overflow: hidden }</style>' +
@@ -722,7 +732,7 @@ describe('visibleHtml', () => {
     // than the tree it was written from, and the converter then left text out. Every case the
     // reviews built has to come back with the same elements in the same places
     it('writes out a body the converter parses into the same tree', () => {
-        const { parse } = require('parse5');
+        const { parse } = require('../dist/vendor/html-parser.cjs');
         // what a spec parser builds from the output, in quirks mode and in standards mode: the
         // message's own doctype decided which one its tree was built in
         const bodyOf = document => document.childNodes.find(node => node.nodeName === 'html').childNodes.find(node => node.nodeName === 'body').childNodes;
@@ -757,7 +767,7 @@ describe('visibleHtml', () => {
     // of a tree that matches (a negative colspan did). Every run of text the written-out body
     // holds has to reach the converter's output
     it('keeps every run of text the written-out body holds in the converted text', () => {
-        const { parse } = require('parse5');
+        const { parse } = require('../dist/vendor/html-parser.cjs');
         const normalize = text => text.replace(/\s+/g, ' ').trim().toLowerCase();
         for (const html of reviewCases) {
             const written = visibleHtml(html).html();

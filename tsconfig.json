@@ -5,5 +5,5 @@
         "moduleResolution": "nodenext",
         "noEmit": true
     },
-    "include": ["src/**/*.ts"]
+    "include": ["src/**/*.ts", "src/**/*.cts"]
 }

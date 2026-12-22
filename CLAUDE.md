@@ -105,7 +105,7 @@ which dependencies this library may use.
   tokenizer dependency); the model's own context-length error is the backstop.
 - **Email/text helpers**: `@postalsys/email-text-tools` (HTML to text),
   `libmime` (decoding encoded words in header values), `parse5` with its htmlparser2
-  tree adapter, `domutils` and `css-select` (hidden element removal and link
+  tree adapter (bundled, see Platform constraints), `domutils` and `css-select` (hidden element removal and link
   extraction; parse5 also writes the result out, escaping by namespace, pinned to their last CommonJS majors) and `tldts`
   (registrable domains).
 
@@ -202,10 +202,17 @@ Prettier options live in `.prettierrc.cjs`. CI (`.github/workflows/test.yaml`) r
   CommonJS major in `.ncurc.cjs` (`reject` or `target`) with a one-line comment
   explaining why; `npm run update` honors it. `nanoid`, `htmlparser2` (10.x),
   `domutils` (3.x), `dom-serializer` (2.x), `css-select` (5.x), `css-what` (6.x),
-  `domhandler` (5.x), `parse5` (7.x) and `parse5-htmlparser2-tree-adapter` (7.x) are
+  `domhandler` (5.x) and `parse5-htmlparser2-tree-adapter` (7.x) are
   rejected; `undici` is held to the 7.x line by `target` (8.x requires
   Node >= 22.19). When `npm run update` proposes an upgrade, confirm
   `npm run test:cjs` still passes before accepting it.
+- **parse5 ships as a bundle, not as a dependency.** parse5 8 is ES module only and 7.x gets no
+  fixes (CVE-2026-133245), so `scripts/bundle-vendor.js` (run by the build) turns parse5 8 and the
+  tree adapter into real CommonJS, `dist/vendor/html-parser.cjs`, which both builds load through
+  `src/lib/html-parser.cts`. Both packages are devDependencies: bumping parse5 means a rebuild and
+  a release. `npm audit` cannot see bundled packages, so `npm run check:vendor` (run by
+  `npm run update` and in CI) asks the registry for advisories on them. `domhandler` stays outside
+  the bundle, because domutils and css-select work on the same nodes.
 - **jsdom is not in this tree.** `@postalsys/email-text-tools` ships it as a
   CommonJS bundle (`dist/vendor/jsdom.cjs`, from 2.6.3), so its ES module only
   dependencies never reach this package and no override is needed for them.

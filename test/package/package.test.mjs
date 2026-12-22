@@ -82,6 +82,9 @@ describe('Packed package', () => {
             }
             assert.ok(files.includes(`dist/${format}/package.json`));
         }
+        for (const extension of ['cjs', 'LICENSES.txt', 'packages.json']) {
+            assert.ok(files.includes(`dist/vendor/html-parser.${extension}`), `html-parser.${extension} is packed`);
+        }
         for (const file of files) {
             assert.ok(!/^(src|test|scripts|examples|coverage)\//.test(file), `${file} must not be packed`);
         }

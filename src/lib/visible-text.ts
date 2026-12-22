@@ -1,5 +1,5 @@
-import { parse, parseFragment, serialize } from 'parse5';
-import { adapter } from 'parse5-htmlparser2-tree-adapter';
+// parse5 comes from the CommonJS bundle in dist/vendor, see html-parser.cts
+import { parse, parseFragment, serialize, adapter } from './html-parser.cjs';
 import type { Htmlparser2TreeAdapterMap } from 'parse5-htmlparser2-tree-adapter';
 import type { ChildNode, Document, Element } from 'domhandler';
 import { compile } from 'css-select';

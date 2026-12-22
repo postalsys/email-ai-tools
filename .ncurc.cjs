@@ -29,9 +29,8 @@ module.exports = {
         'css-what',
         // domhandler 6+ is "type": "module"; 5.x is the last CommonJS line
         'domhandler',
-        // parse5 8+ and parse5-htmlparser2-tree-adapter 8+ are "type": "module" with no CommonJS
-        // build; 7.x is the last line that has one
-        'parse5',
+        // 8+ builds its tree from domhandler 6, which is held back above. It is bundled together with
+        // parse5 8 (scripts/bundle-vendor.js), so its own parse5 7 is never used
         'parse5-htmlparser2-tree-adapter'
     ]
 };

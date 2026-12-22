@@ -80,3 +80,30 @@ describe('CommonJS build', () => {
         }
     });
 });
+
+// parse5 is an ES module only package, so it ships as the CommonJS bundle scripts/bundle-vendor.js
+// builds, and the packages themselves must never be runtime dependencies
+describe('Bundled HTML parser', () => {
+    const vendor = path.join(root, 'dist', 'vendor');
+    const manifest = require('../../package.json');
+
+    it('stays out of the runtime dependencies', () => {
+        for (const name of ['parse5', 'parse5-htmlparser2-tree-adapter']) {
+            assert.equal(manifest.dependencies[name], undefined);
+            assert.ok(manifest.devDependencies[name]);
+        }
+    });
+
+    it('is what visible-text loads, in the version the package was built with', () => {
+        require('@postalsys/email-ai-tools/lib/visible-text');
+        assert.ok(Object.keys(require.cache).includes(path.join(vendor, 'html-parser.cjs')));
+        const parsers = require(path.join(vendor, 'html-parser.packages.json')).filter(entry => entry.name === 'parse5');
+        assert.deepEqual(parsers, [{ name: 'parse5', version: manifest.devDependencies.parse5, license: 'MIT' }]);
+    });
+
+    it('builds the tree from the domhandler that domutils and css-select use', () => {
+        const { parse, adapter } = require(path.join(vendor, 'html-parser.cjs'));
+        assert.ok(parse('<p>x</p>', { treeAdapter: adapter }) instanceof require('domhandler').Document);
+        assert.ok(!require(path.join(vendor, 'html-parser.packages.json')).some(entry => entry.name === 'domhandler'));
+    });
+});

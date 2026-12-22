@@ -11,12 +11,16 @@
 //    was a plain object of named members with no default, and its enumerable keys stay
 //    exactly those members; the ES module entry has a default export object for
 //    `import emailAiTools from '@postalsys/email-ai-tools'`, which used to get module.exports.
+// 4. Bundles parse5 into dist/vendor/html-parser.cjs (scripts/bundle-vendor.js), which both builds
+//    load through src/lib/html-parser.cts.
 
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+import { bundleVendor } from './bundle-vendor.js';
 
 const require = createRequire(import.meta.url);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -50,7 +54,7 @@ function runTsc(project, ...args) {
     }
 }
 
-function build() {
+async function build() {
     generatePackageInfo();
     fs.rmSync(path.join(root, 'dist'), { recursive: true, force: true });
 
@@ -62,10 +66,12 @@ function build() {
     fs.writeFileSync(path.join(root, 'dist', 'cjs', 'package.json'), JSON.stringify({ type: 'commonjs' }, null, 4) + '\n');
 
     fs.appendFileSync(path.join(root, 'dist', 'cjs', 'index.js'), ENTRY_POINT_SHIM);
+
+    await bundleVendor(root);
 }
 
 if (process.argv.includes('--generate-only')) {
     generatePackageInfo();
 } else {
-    build();
+    await build();
 }
