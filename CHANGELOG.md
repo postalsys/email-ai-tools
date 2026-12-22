@@ -1,5 +1,13 @@
 # Changelog
 
+## [3.1.7](https://github.com/postalsys/email-ai-tools/compare/v3.1.6...v3.1.7) (2026-12-22)
+
+
+### Bug Fixes
+
+* bundle the current domutils, css-select, css-what and domhandler ([c10f6fa](https://github.com/postalsys/email-ai-tools/commit/c10f6facc8a0f1a835a089b92765898c91541780))
+* update dependencies ([c7e762e](https://github.com/postalsys/email-ai-tools/commit/c7e762e643d5902d9369768e114ed0aa86691b4f))
+
 ## [3.1.6](https://github.com/postalsys/email-ai-tools/compare/v3.1.5...v3.1.6) (2026-12-22)
 
 
