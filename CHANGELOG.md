@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.1.8](https://github.com/postalsys/email-ai-tools/compare/v3.1.7...v3.1.8) (2026-12-25)
+
+
+### Bug Fixes
+
+* update dependencies ([eecba02](https://github.com/postalsys/email-ai-tools/commit/eecba02098b41d1dab7899f1c2336bb552f5743c))
+
 ## [3.1.7](https://github.com/postalsys/email-ai-tools/compare/v3.1.6...v3.1.7) (2026-12-22)
 
 
