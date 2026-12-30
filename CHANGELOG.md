@@ -1,5 +1,14 @@
 # Changelog
 
+## [3.1.11](https://github.com/postalsys/email-ai-tools/compare/v3.1.10...v3.1.11) (2026-12-30)
+
+
+### Bug Fixes
+
+* limit how large a tree a message can create ([35649c5](https://github.com/postalsys/email-ai-tools/commit/35649c56a321699517d60c4b185360c9aba54ca7))
+* update dependencies ([dea7807](https://github.com/postalsys/email-ai-tools/commit/dea78073b8078f61a6835d0024802344402fbe16))
+* update dependencies ([2446476](https://github.com/postalsys/email-ai-tools/commit/244647676f7d63908b1ae156d3952ff72bb340c3))
+
 ## [3.1.10](https://github.com/postalsys/email-ai-tools/compare/v3.1.9...v3.1.10) (2026-12-29)
 
 
