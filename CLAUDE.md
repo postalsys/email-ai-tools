@@ -74,7 +74,9 @@ which dependencies this library may use.
   inside sets it again, a table or form control included. Text indent is not hiding.
   Check a change here against Chromium with JavaScript off, by screenshot rather than
   innerText. parse5's scope checks are quadratic in depth, so a tree adapter wrapper
-  stops the build past `MAX_NESTING` (500) levels. Write the result out with parse5's
+  stops the build past `MAX_NESTING` (500) levels, and past `MAX_NODES` nodes or
+  `MAX_ATTRIBUTE_LENGTH` of attributes, because the parser opens an unclosed element again
+  in every block that follows. Write the result out with parse5's
   serializer, never dom-serializer: that one escapes by element name, and a MathML
   `xmp` written raw let the converter read a comment over the rest of a message.
   Before writing out, elements the converter's parser reads as raw text by name

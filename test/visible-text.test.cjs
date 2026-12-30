@@ -2,6 +2,7 @@
 
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
 const { visibleHtml, visibleText, MAX_HTML_LENGTH, MAX_LINK_TEXT_LENGTH, MAX_NESTING } = require('@postalsys/email-ai-tools/lib/visible-text');
 const { htmlToText } = require('@postalsys/email-text-tools');
 const reviewCases = require('./helpers/review-cases.cjs');
@@ -930,6 +931,24 @@ describe('visibleHtml', () => {
         // depth comes back as elements close, so a long message of shallow blocks is read whole
         const long = visibleHtml('<div><p>para</p><ul><li>item</li></ul></div>'.repeat(20000));
         assert.equal((htmlToText(long.html()).match(/para/g) || []).length, 20000);
+    });
+
+    // The parser opens an element that was never closed again in every block that follows, attributes
+    // included. In a process of its own, as running out of memory can not be caught
+    it('bounds the tree a small message can ask for', { timeout: 60000 }, () => {
+        const script = `
+            const { visibleHtml } = require('@postalsys/email-ai-tools/lib/visible-text');
+            const open = Array.from({ length: 400 }, (_, i) => '<b title="' + i + 'x'.repeat(Number(process.argv[1])) + '">').join('');
+            const view = visibleHtml('<p>first</p><p>' + open + '<p>x'.repeat(3000));
+            console.log(JSON.stringify({ size: view.html().length, first: view.html().includes('first') }));`;
+        for (const attribute of ['0', '1500']) {
+            const args = ['--max-old-space-size=512', '-e', script, attribute];
+            const { status, stdout, stderr } = spawnSync(process.execPath, args, { cwd: __dirname, encoding: 'utf8' });
+            assert.equal(status, 0, stderr.slice(0, 500));
+            const { size, first } = JSON.parse(stdout);
+            assert.ok(size < 16 * 1024 * 1024, `${size} characters`);
+            assert.equal(first, true, 'what came before the limit is kept');
+        }
     });
 
     it('reads a style attribute in linear time when its comments and quotes never close', { timeout: 5000 }, () => {

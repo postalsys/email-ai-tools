@@ -80,6 +80,13 @@ const MAX_SELECTOR_LENGTH = 512;
 // HTML to text converter reads no deeper than this either, so nothing it would have shown is lost
 const MAX_NESTING = 500;
 
+// How much the parser may place in the tree. It opens an element that was never closed again in every
+// block that follows, with all its attributes, so fifteen kilobytes of markup can ask for more than a
+// gigabyte of nodes. This many take about 600 ms and 400 MB; the longest message read, made of nothing
+// but short elements, stays below it
+const MAX_NODES = 250_000;
+const MAX_ATTRIBUTE_LENGTH = 2 * MAX_HTML_LENGTH;
+
 // How many Outlook-only sections are parsed into place. Each is a parse of its own, a fraction of a
 // millisecond for the few a message has; past this many the rest stay comments, as every client but
 // Outlook reads them
@@ -897,7 +904,7 @@ interface ParsedDocument {
     truncated: boolean;
 }
 
-class NestingLimit extends Error {}
+class TreeLimit extends Error {}
 
 // The levels a document puts above the message's own elements: the root and the body
 const ROOT_DEPTH = 2;
@@ -906,14 +913,17 @@ const ROOT_DEPTH = 2;
  * Builds the tree through parse5, the HTML parser browsers follow, so a selector sees the parents a
  * mail client gives an element: the paragraphs it closes, the tbody it adds, the content it moves out
  * of a table, the text it reads raw. The build stops once an element would sit deeper than
- * MAX_NESTING; what was built until then is kept, the rest is left out the way text past the
- * length limit is
+ * MAX_NESTING, or once the tree holds more than MAX_NODES nodes or MAX_ATTRIBUTE_LENGTH characters of
+ * attributes; what was built until then is kept, the rest is left out the way text past the length
+ * limit is
  */
 class TreeBuilder {
     /** The depth of each node, the document at 0 */
     readonly depths = new WeakMap<object, number>();
     stopped = false;
     private fragmentDepth = 0;
+    private nodes = 0;
+    private attributeLength = 0;
     private readonly treeAdapter: typeof adapter;
 
     constructor() {
@@ -921,9 +931,10 @@ class TreeBuilder {
         // document and an html root), which sits where the section does: counted from 0, every
         // section could nest its own MAX_NESTING levels, and sections nest inside sections
         const place = (parent: object, child: object): void => {
+            this.count(child);
             const depth = (this.depths.get(parent) ?? this.fragmentDepth) + 1;
             if (depth > MAX_NESTING + ROOT_DEPTH) {
-                throw new NestingLimit();
+                throw new TreeLimit();
             }
             this.depths.set(child, depth);
             // an element placed with children already in it: parse5's adoption agency moves a block's
@@ -961,6 +972,18 @@ class TreeBuilder {
         };
     }
 
+    // Counts what the parser places. An element left open is opened again in every block that follows,
+    // with all its attributes, so the length of the message says nothing about the size of its tree
+    private count(node: object): void {
+        this.nodes++;
+        for (const [name, value] of Object.entries((node as Partial<HtmlElement>).attribs ?? {})) {
+            this.attributeLength += name.length + value.length;
+        }
+        if (this.nodes > MAX_NODES || this.attributeLength > MAX_ATTRIBUTE_LENGTH) {
+            throw new TreeLimit();
+        }
+    }
+
     // Sets the depth of everything under `root` from its own, without recursing. It records and
     // never throws: parse5 calls it in the middle of a move, with the nodes taken from one element
     // and not yet given to the next, and stopping there loses them. What really is past the limit
@@ -990,7 +1013,7 @@ class TreeBuilder {
 
     /** Parses HTML as the content of `context`, as a browser would read it there */
     // The fragment is the one parse5 returns: a fragment it built for a template's content along
-    // the way is never taken for it. A section cut short by the nesting limit returns nothing
+    // the way is never taken for it. A section cut short by a limit returns nothing
     fragment(context: HtmlElement, html: string): HtmlNode[] {
         let fragment: HtmlDocument | null = null;
         this.fragmentDepth = this.depths.get(context) ?? ROOT_DEPTH;
@@ -1004,7 +1027,7 @@ class TreeBuilder {
         try {
             run();
         } catch (err) {
-            if (!(err instanceof NestingLimit)) {
+            if (!(err instanceof TreeLimit)) {
                 throw err;
             }
             this.stopped = true;
